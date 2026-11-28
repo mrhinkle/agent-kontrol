@@ -182,7 +182,7 @@ class ReviewMajors(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             disp = runner.Dispatcher(StubWorkspace(Path(tmp)), "http://127.0.0.1:1", "tok", Path(tmp) / "d.log")
             run.dispatchers, run.sentinels, run.proxies, run.workspaces = [disp], [], [], []
-            run.markers, run.incident = [], None
+            run.markers, run.incident, run.incidents = [], None, []
             out = run.cleanup_scenario({})
         self.assertTrue(out["ok"])
         self.assertEqual(out["dispatchers"], [{"pid": None, "launched": False}])
@@ -193,7 +193,7 @@ class ReviewMajors(unittest.TestCase):
             start = runner.start_identity(child.pid)
             run = runner.Run.__new__(runner.Run)
             run.dispatchers, run.sentinels, run.proxies, run.workspaces = [], [], [], []
-            run.markers, run.incident = [], None
+            run.markers, run.incident, run.incidents = [], None, []
             ctx = {"tree_snapshots": [{"descendant_starts": {str(child.pid): start}}]}
             out = run.cleanup_scenario(ctx)
             self.assertFalse(out["ok"])
@@ -226,7 +226,7 @@ class ReviewRound3(unittest.TestCase):
     def test_cleanup_inspection_failure_is_an_incident_not_a_crash(self):
         run = runner.Run.__new__(runner.Run)
         run.dispatchers, run.sentinels, run.proxies, run.workspaces = [], [], [], []
-        run.markers, run.incident = [{"pid": 999999, "pgid": 999999}], None
+        run.markers, run.incident, run.incidents = [{"pid": 999999, "pgid": 999999}], None, []
         original = runner.process_table
 
         def broken():
@@ -242,16 +242,45 @@ class ReviewRound3(unittest.TestCase):
         self.assertEqual(run.incident["code"], "cleanup_inspection_failed")
 
     def test_scope_allowlist(self):
-        ok = runner.scope_violations(["scripts/run-bridge-e2e.py", "package.json"], [], None, set())
-        self.assertEqual(ok["outside"], [])
-        bad = runner.scope_violations(["src/lib/store.ts"], ["agents/dispatcher/x.py"], None, set())
+        v = runner.scope_violations
+        self.assertEqual(v(["scripts/run-bridge-e2e.py", "package.json"], [], [], [], None, set())["outside"], [])
+        bad = v(["src/lib/store.ts"], [], ["agents/dispatcher/x.py"], [], None, set())
         self.assertEqual(bad["outside"], ["agents/dispatcher/x.py", "src/lib/store.ts"])
-        own = runner.scope_violations([], ["bridge-e2e-report/report.json", "AGENTS.md"], "bridge-e2e-report",
-                                      {"AGENTS.md"})
+        own = v([], [], ["bridge-e2e-report/report.json", "AGENTS.md"], [], "bridge-e2e-report", {"AGENTS.md"})
         self.assertEqual((own["outside"], own["excluded_untracked"]),
                          ([], ["AGENTS.md", "bridge-e2e-report/report.json"]))
-        committed = runner.scope_violations(["AGENTS.md"], [], None, {"AGENTS.md"})
-        self.assertEqual(committed["outside"], ["AGENTS.md"])
+        self.assertEqual(v(["AGENTS.md"], [], [], [], None, {"AGENTS.md"})["outside"], ["AGENTS.md"])
+
+    def test_scope_sees_an_uncommitted_tracked_change(self):
+        # Codex gap 1: a tracked file modified in the working tree, not committed.
+        out = runner.scope_violations([], ["src/lib/actor.ts"], [], [], None, set())
+        self.assertEqual(out["outside"], ["src/lib/actor.ts"])
+
+    def test_scope_sees_an_ignored_runtime_file_but_not_bytecode(self):
+        # Codex gap 2: an ignored file in a runtime tree; bytecode is build output and is skipped.
+        out = runner.scope_violations([], [], [], ["src/generated.ts", "agents/dispatcher/__pycache__/x.pyc"],
+                                      None, set())
+        self.assertEqual(out["outside"], ["src/generated.ts"])
+        self.assertEqual(out["ignored_bytecode_skipped"], 1)
+        self.assertIn("node_modules/", out["not_scanned"])
+
+    def test_a_second_incident_is_recorded_not_dropped(self):
+        run = runner.Run.__new__(runner.Run)
+        run.dispatchers, run.sentinels, run.proxies, run.workspaces = [], [], [], []
+        first = {"code": "cleanup_survivor"}
+        run.markers, run.incident, run.incidents = [], first, [first]
+        original = runner.Run._cleanup_scenario
+
+        def broken(self, ctx):
+            raise runner.Failure("process_table_unavailable")
+
+        runner.Run._cleanup_scenario = broken
+        try:
+            run.cleanup_scenario({})
+        finally:
+            runner.Run._cleanup_scenario = original
+        self.assertEqual([i["code"] for i in run.incidents], ["cleanup_survivor", "cleanup_inspection_failed"])
+        self.assertIs(run.incident, first)
 
     def test_close_ready_refused_when_scope_is_outside(self):
         report = CloseReady().passing()
