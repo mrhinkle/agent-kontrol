@@ -108,6 +108,9 @@ jobs:
           MC_DASHBOARD_PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')"; export MC_DASHBOARD_PASSWORD
           echo "::add-mask::$MC_TOKEN"; echo "::add-mask::$MC_DASHBOARD_PASSWORD"
           pnpm run build
+          # next build rewrites the tracked tsconfig.json; restore it so the runner's scope check
+          # (which includes working-tree changes) measures the branch, not the build.
+          git checkout -- tsconfig.json
           PORT=3999 NEXT_TELEMETRY_DISABLED=1 nohup pnpm start -H 127.0.0.1 >"$RUNNER_TEMP/next.log" 2>&1 &
           ok=0; for _ in $(seq 1 60); do curl -fsS -H "Authorization: Bearer $MC_TOKEN" "http://127.0.0.1:3999/api/tasks?status=all" >/dev/null && { ok=1; break; }; sleep 2; done
           if [ "$ok" != 1 ]; then
