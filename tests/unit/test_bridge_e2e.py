@@ -288,6 +288,50 @@ class ReviewRound3(unittest.TestCase):
         self.assertFalse(runner.close_ready_decision(report)[0])
 
 
+class ScopeGit(unittest.TestCase):
+    """scope_check against a real throwaway git repository (CodeRabbit #216 round 4)."""
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@invalid",
+                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True,
+                       env={"PATH": os.environ["PATH"], "HOME": self.repo, "GIT_CONFIG_NOSYSTEM": "1"})
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = self.tmp.name
+        os.makedirs(f"{self.repo}/src/lib")
+        Path(f"{self.repo}/src/lib/actor.ts").write_text("export const a = 1;\n" * 20)
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "base")
+        self.base = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True,
+                                   text=True).stdout.strip()
+        self.saved = runner.REPO
+        runner.REPO = Path(self.repo)
+
+    def tearDown(self):
+        runner.REPO = self.saved
+        self.tmp.cleanup()
+
+    def test_rename_into_an_allowed_path_shows_its_source(self):
+        os.makedirs(f"{self.repo}/docs/evidence/bridge-62")
+        self.git("mv", "src/lib/actor.ts", "docs/evidence/bridge-62/actor.ts")
+        out = runner.scope_check(self.base, Path(self.repo) / "report")
+        self.assertIn("src/lib/actor.ts", out["outside"])
+        self.git("commit", "-q", "-m", "move")
+        out = runner.scope_check(self.base, Path(self.repo) / "report")
+        self.assertIn("src/lib/actor.ts", out["outside"])
+
+    def test_staged_edit_reverted_in_the_working_tree_is_seen(self):
+        path = Path(self.repo) / "src/lib/actor.ts"
+        original = path.read_text()
+        path.write_text(original + "// staged\n")
+        self.git("add", "src/lib/actor.ts")
+        path.write_text(original)  # worktree equals BASE again; only the index differs
+        out = runner.scope_check(self.base, Path(self.repo) / "report")
+        self.assertEqual(out["outside"], ["src/lib/actor.ts"])
+
+
 class Redaction(unittest.TestCase):
     def test_secrets_urls_and_keys(self):
         r = runner.Redactor()

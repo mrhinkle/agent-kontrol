@@ -104,6 +104,20 @@ jobs:
         run: |
           set -euo pipefail
           export RUN_ID="ci-${GITHUB_RUN_ID}" REPORT_DIR="$PWD/bridge-e2e-report"
+          # Any failure (build, start, readiness, runner) leaves a report in the artifact. A report
+          # the runner or the readiness check already wrote is kept; the exit status is preserved.
+          on_exit() {
+            rc=$?
+            if [ "$rc" != 0 ]; then
+              mkdir -p "$REPORT_DIR"
+              [ -f "$REPORT_DIR/report.json" ] || printf '{"result": "fail", "failure": {"code": "setup_failed"}, "close_ready": false}\n' >"$REPORT_DIR/report.json"
+              if [ -f "$RUNNER_TEMP/next.log" ]; then
+                python3 scripts/run-bridge-e2e.py --sanitize-file "$RUNNER_TEMP/next.log" "$REPORT_DIR/next.log" || true
+              fi
+            fi
+            exit "$rc"
+          }
+          trap on_exit EXIT
           MC_TOKEN="$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')"; export MC_TOKEN
           MC_DASHBOARD_PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')"; export MC_DASHBOARD_PASSWORD
           echo "::add-mask::$MC_TOKEN"; echo "::add-mask::$MC_DASHBOARD_PASSWORD"
@@ -114,11 +128,9 @@ jobs:
           PORT=3999 NEXT_TELEMETRY_DISABLED=1 nohup pnpm start -H 127.0.0.1 >"$RUNNER_TEMP/next.log" 2>&1 &
           ok=0; for _ in $(seq 1 60); do curl -fsS -H "Authorization: Bearer $MC_TOKEN" "http://127.0.0.1:3999/api/tasks?status=all" >/dev/null && { ok=1; break; }; sleep 2; done
           if [ "$ok" != 1 ]; then
-            # Keep the setup failure in the artifact: a record, and a sanitized copy of the Next log only.
             mkdir -p "$REPORT_DIR"
             printf '{"result": "fail", "failure": {"code": "next_not_ready"}, "close_ready": false}\n' >"$REPORT_DIR/report.json"
-            python3 scripts/run-bridge-e2e.py --sanitize-file "$RUNNER_TEMP/next.log" "$REPORT_DIR/next.log" || true
-            exit 1
+            exit 1  # on_exit adds the sanitized next.log
           fi
           MC_URL=http://127.0.0.1:3999 pnpm run test:bridge-e2e
           python3 -m py_compile scripts/run-bridge-e2e.py
