@@ -5,13 +5,13 @@
   <key>Label</key>
   <string>com.peripety.agent-kontrol-observer</string>
   <key>Comment</key>
-  <string>INERT TEMPLATE. Do not bootstrap this plist. A later owner approval may install it for user markhinkle at ~/Library/LaunchAgents with StartInterval 300. The program only observes; it must not be pointed at the watched jobs.</string>
+  <string>INERT TEMPLATE. Do not bootstrap this plist. A later owner approval may install it for the observing host's login user at ~/Library/LaunchAgents with StartInterval 300. Replace every @HOME@ with that user's absolute home directory first: launchd does not expand ~ or $HOME in ProgramArguments. The per-host paths, agent_id, source, and jobs are in docs/VELOCITY.md (Scheduler observer). The program only observes; it must not be pointed at the watched jobs.</string>
   <key>ProgramArguments</key>
   <array>
     <string>/usr/bin/python3</string>
-    <string>/Users/markhinkle/.local/lib/agent-kontrol-observer/observe-scheduler.py</string>
+    <string>@HOME@/.local/lib/agent-kontrol-observer/observe-scheduler.py</string>
     <string>--config</string>
-    <string>/Users/markhinkle/.local/state/agent-kontrol-observer/observer.config.json</string>
+    <string>@HOME@/.local/state/agent-kontrol-observer/observer.config.json</string>
   </array>
   <key>StartInterval</key>
   <integer>300</integer>

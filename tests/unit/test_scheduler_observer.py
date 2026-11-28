@@ -27,6 +27,14 @@ JOBS = (
     "com.missioncontrol.progress-collector",
     "com.peripety.neuro-independent-review",
 )
+# The Mini identity, watching two fixture labels. The config default is one job.
+MINI = {"agent_id": "mini-observer", "source": "mini-launchd", "jobs": JOBS}
+MACBOOK_JOBS = (
+    "com.peripety.macbook-alpha",
+    "com.peripety.macbook-beta",
+    "com.peripety.macbook-gamma",
+)
+MACBOOK = {"agent_id": "macbook-observer", "source": "macbook-launchd", "jobs": MACBOOK_JOBS}
 OBSERVER = ROOT / "scripts" / "observe-scheduler.py"
 SWEEP = ROOT / "scripts" / "sweep-once.sh"
 EXAMPLE = ROOT / "scripts" / "observe-scheduler.config.example.json"
@@ -193,14 +201,19 @@ def call_within(seconds, fn):
 
 
 class TestContract(unittest.TestCase):
-    def test_allowlist_is_the_two_existing_jobs(self):
-        self.assertEqual(obs.JOBS, JOBS)
+    def test_defaults_are_the_mini_without_the_retired_collector(self):
+        self.assertEqual(obs.DEFAULT_JOBS, ("com.peripety.neuro-independent-review",))
+        self.assertNotIn("com.missioncontrol.progress-collector", obs.DEFAULT_JOBS)
         self.assertEqual(obs.STALE_AFTER_MINUTES, 30)
-        self.assertEqual(obs.SOURCE, "mini-launchd")
-        self.assertEqual(obs.AGENT_ID, "mini-observer")
+        self.assertEqual(obs.DEFAULT_SOURCE, "mini-launchd")
+        self.assertEqual(obs.DEFAULT_AGENT_ID, "mini-observer")
+        for name in ("JOBS", "SOURCE", "AGENT_ID"):
+            self.assertFalse(hasattr(obs, name), name)
         example = json.loads(EXAMPLE.read_text())
         self.assertIs(example["enabled"], False)
-        self.assertEqual(example["jobs"], list(JOBS))
+        self.assertEqual(example["jobs"], list(obs.DEFAULT_JOBS))
+        self.assertEqual(example["agent_id"], obs.DEFAULT_AGENT_ID)
+        self.assertEqual(example["source"], obs.DEFAULT_SOURCE)
         self.assertEqual(example["stale_after_minutes"], 30)
         self.assertEqual(example["domain"], "user")
         self.assertIsNone(example["secret_file"])
@@ -208,23 +221,67 @@ class TestContract(unittest.TestCase):
         loaded = obs.load_config(EXAMPLE)
         self.assertFalse(loaded["enabled"])
 
-    def test_config_rejects_a_changed_allowlist_or_freshness(self):
+    def load(self, data):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "config.json"
+            path.write_text(json.dumps(data))
+            return obs.load_config(path)
+
+    def test_config_validation_table(self):
         example = json.loads(EXAMPLE.read_text())
-        changes = [
-            {"jobs": [JOBS[0]]},
-            {"jobs": [JOBS[1], JOBS[0]]},
-            {"jobs": [JOBS[0], "unknown.job"]},
-            {"stale_after_minutes": 31},
-            {"source": "forged"},
-            {"domain": "gui"},
-            {"enabled": True},
+        many = ["com.peripety.job-%02d" % i for i in range(21)]
+        long_ident = "a" * 65
+        bad_idents = ["", "Mini-Observer", "-lead", ".lead", long_ident, "has space", "x/y", "tab\there", 7, None, ["mini"]]
+        rejected = []
+        for value in bad_idents:
+            rejected.append(("agent_id=%r" % (value,), {"agent_id": value}))
+            rejected.append(("source=%r" % (value,), {"source": value}))
+        rejected += [
+            ("jobs empty", {"jobs": []}),
+            ("jobs duplicated", {"jobs": [MACBOOK_JOBS[0], MACBOOK_JOBS[0]]}),
+            ("jobs over 20", {"jobs": many}),
+            ("jobs malformed label", {"jobs": ["Com.Peripety.Upper"]}),
+            ("jobs label with space", {"jobs": ["com.peripety bad"]}),
+            ("jobs label too long", {"jobs": ["c" * 65]}),
+            ("jobs empty label", {"jobs": [""]}),
+            ("jobs non-string", {"jobs": [1]}),
+            ("jobs not a list", {"jobs": MACBOOK_JOBS[0]}),
+            ("jobs null", {"jobs": None}),
+            ("unknown key", {"hostname": "macbook"}),
+            ("unknown key next to custom identity", {**MACBOOK, "jobs": list(MACBOOK_JOBS), "host": "x"}),
+            ("stale_after_minutes still pinned", {"stale_after_minutes": 31}),
+            ("domain still pinned", {"domain": "gui"}),
+            ("enabled without secret or state", {"enabled": True}),
         ]
-        for change in changes:
-            with tempfile.TemporaryDirectory() as tmp:
-                path = pathlib.Path(tmp) / "config.json"
-                path.write_text(json.dumps({**example, **change}))
+        for label, change in rejected:
+            with self.subTest(label):
                 with self.assertRaises(obs.ConfigError):
-                    obs.load_config(path)
+                    self.load({**example, **change})
+        accepted = [
+            ("twenty jobs", {"jobs": many[:20]}),
+            ("one-character identity", {"agent_id": "m", "source": "s"}),
+            ("64-character identity", {"agent_id": "a" * 64, "source": "b" * 64, "jobs": ["c" * 64]}),
+            ("custom host", {**MACBOOK, "jobs": list(MACBOOK_JOBS)}),
+        ]
+        for label, change in accepted:
+            with self.subTest(label):
+                loaded = self.load({**example, **change})
+                for key in ("agent_id", "source"):
+                    self.assertEqual(loaded[key], change.get(key, example[key]))
+                self.assertEqual(loaded["jobs"], tuple(change.get("jobs", example["jobs"])))
+
+    def test_missing_identity_keys_fall_back_to_the_defaults(self):
+        example = json.loads(EXAMPLE.read_text())
+        for key in ("agent_id", "source", "jobs"):
+            example.pop(key)
+        loaded = self.load(example)
+        self.assertEqual(loaded["agent_id"], "mini-observer")
+        self.assertEqual(loaded["source"], "mini-launchd")
+        self.assertEqual(loaded["jobs"], ("com.peripety.neuro-independent-review",))
+        partial = self.load({**example, "source": "macbook-launchd"})
+        self.assertEqual(partial["agent_id"], "mini-observer")
+        self.assertEqual(partial["source"], "macbook-launchd")
+        self.assertEqual(partial["jobs"], ("com.peripety.neuro-independent-review",))
 
     def test_plist_and_docs_stay_inert(self):
         plist = plistlib.loads(PLIST.read_bytes())
@@ -240,9 +297,18 @@ class TestContract(unittest.TestCase):
         source = OBSERVER.read_text()
         self.assertNotIn("86400", source)
         self.assertNotIn("pilot", source.lower())
+        self.assertNotIn("/Users/", PLIST.read_text())
+        self.assertEqual(
+            plist["ProgramArguments"][1:],
+            [
+                "@HOME@/.local/lib/agent-kontrol-observer/observe-scheduler.py",
+                "--config",
+                "@HOME@/.local/state/agent-kontrol-observer/observer.config.json",
+            ],
+        )
         docs = (ROOT / "docs" / "VELOCITY.md").read_text()
-        self.assertIn("com.missioncontrol.progress-collector", docs)
         self.assertIn("com.peripety.neuro-independent-review", docs)
+        self.assertIn("ledger-mismatch", docs)
         self.assertIn("existing 900-second jobs", docs)
         self.assertIn("no invocation cap and no second enablement gate", docs)
         self.assertIn("`enabled: false`", docs)
@@ -323,7 +389,7 @@ class TestLedger(unittest.TestCase):
 
     def test_clock_and_first_pause_do_not_invent_history(self):
         with patch.object(obs, "now_iso", return_value="2026-11-16T04:45:00Z"):
-            first = obs.fresh_record(JOBS[0], "paused", None)
+            first = obs.fresh_record(MINI, JOBS[0], "paused", None)
             self.assertIsNone(first["paused_at"])
             self.assertEqual(first["transition"], 1)
             body = json.loads(first["pending"])
@@ -331,16 +397,16 @@ class TestLedger(unittest.TestCase):
             self.assertNotIn("paused_reason", body["observation"])
             self.assertNotIn("until", body["observation"])
             self.assertNotIn("decision", body["observation"])
-            previous = obs.fresh_record(JOBS[0], "active", None)
-            self.assertEqual(obs.fresh_record(JOBS[0], "active", previous), "clock-not-advanced")
+            previous = obs.fresh_record(MINI, JOBS[0], "active", None)
+            self.assertEqual(obs.fresh_record(MINI, JOBS[0], "active", previous), "clock-not-advanced")
         with patch.object(obs, "now_iso", return_value="2026-11-16T04:44:00Z"):
-            self.assertEqual(obs.fresh_record(JOBS[0], "active", previous), "clock-not-advanced")
+            self.assertEqual(obs.fresh_record(MINI, JOBS[0], "active", previous), "clock-not-advanced")
         self.validate_with_server([body])
 
     def test_failed_save_keeps_exact_pending_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = pathlib.Path(tmp)
-            config = {"http_timeout": 1, "launchctl": "fake", "launch_timeout": 1, "sweep_timeout": 1, "sweep_once": "fake"}
+            config = {**MINI, "http_timeout": 1, "launchctl": "fake", "launch_timeout": 1, "sweep_timeout": 1, "sweep_once": "fake"}
             posts = []
             sweeps = []
             with open(os.devnull, "w") as devnull, \
@@ -354,9 +420,9 @@ class TestLedger(unittest.TestCase):
             self.assertEqual(posts, [])
             self.assertEqual(sweeps, [True])
 
-            record = obs.fresh_record(JOBS[0], "active", None)
+            record = obs.fresh_record(MINI, JOBS[0], "active", None)
             jobs = {JOBS[0]: record}
-            self.assertTrue(obs.save_ledger(state, jobs))
+            self.assertTrue(obs.save_ledger(MINI, state, jobs))
             original = record["pending"]
             with patch.object(obs, "post_observation", return_value="applied"), \
                     patch.object(obs, "save_ledger", return_value=False):
@@ -364,28 +430,28 @@ class TestLedger(unittest.TestCase):
                     obs.deliver(jobs, JOBS[0], record, "http://127.0.0.1:9", TOKEN, config, None, state),
                     "state-unavailable",
                 )
-            self.assertEqual(obs.load_ledger(state)[JOBS[0]]["pending"], original)
+            self.assertEqual(obs.load_ledger(MINI, state)[JOBS[0]]["pending"], original)
             seen = []
             with patch.object(obs, "post_observation", side_effect=lambda endpoint, body, *rest: seen.append(body) or "replay"):
                 self.assertEqual(
-                    obs.deliver(obs.load_ledger(state), JOBS[0], obs.load_ledger(state)[JOBS[0]],
+                    obs.deliver(obs.load_ledger(MINI, state), JOBS[0], obs.load_ledger(MINI, state)[JOBS[0]],
                                 "http://127.0.0.1:9", TOKEN, config, None, state),
                     "replay",
                 )
             self.assertEqual(seen, [original.encode()])
-            self.assertIsNone(obs.load_ledger(state)[JOBS[0]]["pending"])
+            self.assertIsNone(obs.load_ledger(MINI, state)[JOBS[0]]["pending"])
 
             halted = []
             for outcome in ("older", "conflict", "rejected", "redirect-denied", "unknown-response", "invalid-response", "lost-response"):
-                record = obs.fresh_record(JOBS[0], "paused", None)
+                record = obs.fresh_record(MINI, JOBS[0], "paused", None)
                 jobs = {JOBS[0]: record}
-                self.assertTrue(obs.save_ledger(state, jobs))
+                self.assertTrue(obs.save_ledger(MINI, state, jobs))
                 with patch.object(obs, "post_observation", return_value=outcome):
                     self.assertEqual(
                         obs.deliver(jobs, JOBS[0], record, "http://127.0.0.1:9", TOKEN, config, None, state),
                         outcome,
                     )
-                saved = obs.load_ledger(state)[JOBS[0]]
+                saved = obs.load_ledger(MINI, state)[JOBS[0]]
                 self.assertEqual(saved["pending"], record["pending"])
                 if outcome == "lost-response":
                     self.assertFalse(saved["halted"])
@@ -471,6 +537,7 @@ class TestLedger(unittest.TestCase):
                 example = json.loads(EXAMPLE.read_text())
                 config = {
                     **example,
+                    "jobs": list(JOBS),
                     "enabled": True,
                     "target_origin": origin,
                     "secret_file": str(secret),
@@ -623,7 +690,7 @@ class TestLedger(unittest.TestCase):
         self.assertEqual(len(accepted), 9)
         self.validate_with_server(accepted)
 
-    def validate_with_server(self, bodies):
+    def validate_with_server(self, bodies, source=None):
         with tempfile.TemporaryDirectory() as tmp:
             paths = []
             for index, body in enumerate(bodies):
@@ -633,8 +700,9 @@ class TestLedger(unittest.TestCase):
             bad = pathlib.Path(tmp) / "bad.json"
             bad.write_text(json.dumps({"observation": {"job_id": "not a job"}}))
             env = isolated_env()
+            flags = [] if source is None else ["--source", source]
             proc = subprocess.run(
-                [str(TSX), str(CHECKER), *paths],
+                [str(TSX), str(CHECKER), *flags, *paths],
                 cwd=str(ROOT),
                 env=env,
                 capture_output=True,
@@ -654,6 +722,138 @@ class TestLedger(unittest.TestCase):
             )
             self.assertEqual(rejected.returncode, 1, rejected.stdout)
             self.assertIn("rejected", rejected.stderr)
+
+
+class TestHostIdentity(unittest.TestCase):
+    """agent_id, source and jobs come from the config (#79, MacBook host)."""
+
+    def tick(self, config, state, loaded=None):
+        posts = []
+        sweeps = []
+        domain = {"loaded": set(config["jobs"]) if loaded is None else loaded, "disabled": set()}
+        err = []
+
+        def post(endpoint, body, *rest):
+            posts.append(json.loads(body))
+            return "applied"
+
+        class Capture:
+            def write(self, text):
+                err.append(text)
+
+            def flush(self):
+                pass
+
+        with patch.object(obs, "credential", return_value=("http://127.0.0.1:9", TOKEN)), \
+                patch.object(obs, "read_launchctl", return_value=domain), \
+                patch.object(obs, "post_observation", side_effect=post), \
+                patch.object(obs, "run_sweep", side_effect=lambda *args: sweeps.append(True) or "0"), \
+                contextlib.redirect_stderr(Capture()):
+            code = obs.run_locked(config, state)
+        self.assertEqual(sweeps, [True])
+        return code, posts, "".join(err)
+
+    def runtime(self, identity):
+        return {**identity, "http_timeout": 1, "launchctl": "fake", "launch_timeout": 1, "sweep_timeout": 1, "sweep_once": "fake"}
+
+    def test_custom_host_posts_its_own_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = pathlib.Path(tmp)
+            config = self.runtime(MACBOOK)
+            code, posts, err = self.tick(config, state, loaded={MACBOOK_JOBS[0], MACBOOK_JOBS[2]})
+            self.assertEqual(code, 0, err)
+            self.assertEqual([p["observation"]["job_id"] for p in posts], list(MACBOOK_JOBS))
+            for body in posts:
+                self.assertEqual(body["agent_id"], "macbook-observer")
+                self.assertEqual(body["kind"], "sweep.scheduler_job")
+                self.assertEqual(body["observation"]["source"], "macbook-launchd")
+                self.assertEqual(body["observation"]["stale_after_minutes"], 30)
+            self.assertEqual([p["observation"]["state"] for p in posts], ["active", "paused", "active"])
+            ledger = json.loads((state / "ledger.json").read_text())
+            self.assertEqual(ledger["version"], 2)
+            self.assertEqual(ledger["agent_id"], "macbook-observer")
+            self.assertEqual(ledger["source"], "macbook-launchd")
+            self.assertEqual(sorted(ledger["jobs"]), sorted(MACBOOK_JOBS))
+            summary = (state / "summaries.log").read_text()
+            self.assertIn("source=macbook-launchd", summary)
+            for job in MACBOOK_JOBS:
+                self.assertIn(job + "=", summary)
+            self.assertNotIn("mini", summary + json.dumps(posts) + json.dumps(ledger))
+            self.assertNotIn(TOKEN, summary + err)
+            again, posts2, _ = self.tick(config, state, loaded={MACBOOK_JOBS[0], MACBOOK_JOBS[2]})
+            self.assertEqual(again, 0)
+            self.assertEqual([p["observation"]["transition"] for p in posts2], [1, 1, 1])
+        TestLedger.validate_with_server(self, posts, source="macbook-launchd")
+
+    def test_ledger_from_another_identity_is_not_reused(self):
+        cases = [
+            ("other source and agent", MINI, MACBOOK),
+            ("other source only", MINI, {**MINI, "source": "macbook-launchd"}),
+            ("other agent only", MINI, {**MINI, "agent_id": "macbook-observer"}),
+            ("back to the Mini", MACBOOK, MINI),
+        ]
+        for label, writer, reader in cases:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                state = pathlib.Path(tmp)
+                written = self.runtime(writer)
+                record = obs.fresh_record(written, writer["jobs"][0], "active", None)
+                self.assertTrue(obs.save_ledger(written, state, {writer["jobs"][0]: record}))
+                before = (state / "ledger.json").read_bytes()
+                self.assertEqual(obs.load_ledger(self.runtime(reader), state), "ledger-mismatch")
+                code, posts, err = self.tick(self.runtime(reader), state)
+                self.assertEqual(code, 1)
+                self.assertEqual(posts, [])
+                self.assertIn("ledger=ledger-mismatch", err)
+                self.assertEqual((state / "ledger.json").read_bytes(), before)
+                self.assertEqual(obs.load_ledger(written, state)[writer["jobs"][0]]["pending"], record["pending"])
+
+    def test_version_one_ledger_stays_valid_for_the_mini_only(self):
+        legacy_jobs = ("com.missioncontrol.progress-collector", "com.peripety.neuro-independent-review")
+        mini_legacy = {**MINI, "jobs": legacy_jobs}
+        default = {**MINI, "jobs": ("com.peripety.neuro-independent-review",)}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = pathlib.Path(tmp)
+            with patch.object(obs, "now_iso", return_value="2026-11-16T04:45:00Z"):
+                records = {job: dict(obs.fresh_record(mini_legacy, job, "active", None), pending=None) for job in legacy_jobs}
+            records[legacy_jobs[0]]["transition"] = 4
+            (state / "ledger.json").write_text(json.dumps({"version": 1, "jobs": records}))
+            (state / "ledger.seal").write_text("1\n")
+            self.assertEqual(obs.load_ledger(self.runtime(MACBOOK), state), "ledger-mismatch")
+            self.assertEqual(set(obs.load_ledger(self.runtime(default), state)), set(legacy_jobs))
+            code, posts, err = self.tick(self.runtime(default), state)
+            self.assertEqual(code, 0, err)
+            self.assertEqual([p["observation"]["job_id"] for p in posts], [legacy_jobs[1]])
+            self.assertEqual(posts[0]["observation"]["source"], "mini-launchd")
+            self.assertIn("%s=retained:t4" % legacy_jobs[0], err)
+            upgraded = json.loads((state / "ledger.json").read_text())
+            self.assertEqual((upgraded["version"], upgraded["agent_id"], upgraded["source"]), (2, "mini-observer", "mini-launchd"))
+            self.assertEqual(upgraded["jobs"][legacy_jobs[0]], records[legacy_jobs[0]])
+            self.assertEqual(obs.load_ledger(self.runtime(MACBOOK), state), "ledger-mismatch")
+
+    def test_stamped_ledger_shape_is_strict(self):
+        config = self.runtime(MACBOOK)
+        bad = [
+            {"version": 2, "jobs": {}},
+            {"version": 2, "agent_id": "macbook-observer", "jobs": {}},
+            {"version": 2, "agent_id": "Bad Agent", "source": "macbook-launchd", "jobs": {}},
+            {"version": 2, "agent_id": "macbook-observer", "source": "macbook-launchd", "jobs": {}, "extra": 1},
+            {"version": 3, "agent_id": "macbook-observer", "source": "macbook-launchd", "jobs": {}},
+            {"version": 1, "agent_id": "macbook-observer", "source": "macbook-launchd", "jobs": {}},
+            {"version": True, "jobs": {}},
+            {"version": 2, "agent_id": "macbook-observer", "source": "macbook-launchd", "jobs": {"Bad Job": {}}},
+        ]
+        for data in bad:
+            with self.subTest(json.dumps(data)), tempfile.TemporaryDirectory() as tmp:
+                state = pathlib.Path(tmp)
+                (state / "ledger.json").write_text(json.dumps(data))
+                self.assertEqual(obs.load_ledger(config, state), "ledger-corrupt")
+        with tempfile.TemporaryDirectory() as tmp:
+            state = pathlib.Path(tmp)
+            record = obs.fresh_record(config, MACBOOK_JOBS[0], "active", None)
+            forged = dict(record, pending=record["pending"].replace("macbook-launchd", "mini-launchd"))
+            (state / "ledger.json").write_text(json.dumps(
+                {"version": 2, "agent_id": "macbook-observer", "source": "macbook-launchd", "jobs": {MACBOOK_JOBS[0]: forged}}))
+            self.assertEqual(obs.load_ledger(config, state), "ledger-corrupt")
 
 
 class TestTransport(unittest.TestCase):

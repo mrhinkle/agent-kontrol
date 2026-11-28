@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Observe two launchd jobs, then run the shipped sweeper once.
+"""Observe a configured set of launchd jobs, then run the shipped sweeper once.
 
 Default is inert: a config with "enabled": false reads no secret, opens no
 socket, and writes no state. Nothing in this file installs or loads a job.
@@ -46,19 +46,24 @@ import time
 import urllib.error
 import urllib.request
 
-SOURCE = "mini-launchd"
-AGENT_ID = "mini-observer"
+# Defaults for a config that omits agent_id, source, or jobs: the Mac Mini
+# identity this observer was first written for. The retired
+# com.missioncontrol.progress-collector (now a Vercel cron) is not a default.
+DEFAULT_SOURCE = "mini-launchd"
+DEFAULT_AGENT_ID = "mini-observer"
+DEFAULT_JOBS = ("com.peripety.neuro-independent-review",)
+MAX_JOBS = 20
 STALE_AFTER_MINUTES = 30
 DOMAIN = "user"
-JOBS = (
-    "com.missioncontrol.progress-collector",
-    "com.peripety.neuro-independent-review",
-)
 INGEST_PATH = "/api/ingest"
-LEDGER_VERSION = 1
+# Version 2 stamps the ledger with the agent_id and source it was written
+# under. A version 1 ledger has no stamp and was written by the Mini identity.
+LEDGER_VERSION = 2
+LEGACY_LEDGER_VERSION = 1
 SEAL_TEXT = "1\n"
 MAX_CONFIG_BYTES = 64 * 1024
 MAX_LEDGER_BYTES = 256 * 1024
+MAX_LEDGER_JOBS = 64
 MAX_LAUNCHCTL_BYTES = 2 * 1024 * 1024
 MAX_RESPONSE_BYTES = 64 * 1024
 MAX_SWEEP_CAPTURE = 256 * 1024
@@ -102,6 +107,7 @@ ISO_RE = re.compile(
 )
 SERVICE_LINE = re.compile(r"^(\d+)\s+(\S+)\s+(\S+)$")
 DISABLED_LINE = re.compile(r'^"([^"]+)"\s*=>\s*(enabled|disabled)$')
+# The same pattern src/lib/sweep-evidence.ts applies to source and job_id.
 IDENT = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
@@ -201,15 +207,24 @@ def load_config(path):
     if type(enabled) is not bool:
         raise ConfigError("invalid-config")
     origin_text = exact_text(data.get("target_origin"))
-    if origin_text is None or data.get("agent_id") != AGENT_ID or data.get("source") != SOURCE:
+    if origin_text is None:
+        raise ConfigError("invalid-config")
+    agent_id = data.get("agent_id", DEFAULT_AGENT_ID)
+    source = data.get("source", DEFAULT_SOURCE)
+    if not isinstance(agent_id, str) or IDENT.fullmatch(agent_id) is None:
+        raise ConfigError("invalid-config")
+    if not isinstance(source, str) or IDENT.fullmatch(source) is None:
+        raise ConfigError("invalid-config")
+    jobs = data.get("jobs", list(DEFAULT_JOBS))
+    if not isinstance(jobs, list) or not 1 <= len(jobs) <= MAX_JOBS:
+        raise ConfigError("invalid-config")
+    for job in jobs:
+        if not isinstance(job, str) or IDENT.fullmatch(job) is None:
+            raise ConfigError("invalid-config")
+    if len(set(jobs)) != len(jobs):
         raise ConfigError("invalid-config")
     if data.get("domain") != DOMAIN or data.get("stale_after_minutes") != STALE_AFTER_MINUTES:
         raise ConfigError("invalid-config")
-    if data.get("jobs") != list(JOBS):
-        raise ConfigError("invalid-config")
-    for job in JOBS:
-        if IDENT.fullmatch(job) is None:
-            raise ConfigError("invalid-config")
     http_timeout = data.get("http_timeout_seconds", HTTP_TIMEOUT_DEFAULT)
     launch_timeout = data.get("launchctl_timeout_seconds", LAUNCHCTL_TIMEOUT_DEFAULT)
     sweep_timeout = data.get("sweep_timeout_seconds", SWEEP_TIMEOUT_DEFAULT)
@@ -240,6 +255,9 @@ def load_config(path):
     return {
         "enabled": enabled,
         "target_origin": origin_text,
+        "agent_id": agent_id,
+        "source": source,
+        "jobs": tuple(jobs),
         "secret_file": secret,
         "state_dir": None if state is None else pathlib.Path(state),
         "sweep_once": sweep,
@@ -796,9 +814,9 @@ def post_observation(endpoint, body, token, timeout, opener):
     return "unknown-response"
 
 
-def observation_body(job, state, transition, observed_at, paused_at):
+def observation_body(config, job, state, transition, observed_at, paused_at):
     observation = {
-        "source": SOURCE,
+        "source": config["source"],
         "job_id": job,
         "state": state,
         "transition": transition,
@@ -807,10 +825,10 @@ def observation_body(job, state, transition, observed_at, paused_at):
     }
     if state == "paused":
         observation["paused_at"] = paused_at
-    return dump_json({"agent_id": AGENT_ID, "kind": "sweep.scheduler_job", "observation": observation})
+    return dump_json({"agent_id": config["agent_id"], "kind": "sweep.scheduler_job", "observation": observation})
 
 
-def valid_record(job, record):
+def valid_record(agent_id, source, job, record):
     if not isinstance(record, dict) or set(record) != set(JOB_FIELDS):
         return False
     transition = record["transition"]
@@ -845,9 +863,9 @@ def valid_record(job, record):
         if not isinstance(body, dict):
             return False
         obs = body.get("observation")
-        if body.get("agent_id") != AGENT_ID or body.get("kind") != "sweep.scheduler_job":
+        if body.get("agent_id") != agent_id or body.get("kind") != "sweep.scheduler_job":
             return False
-        if not isinstance(obs, dict) or obs.get("job_id") != job or obs.get("source") != SOURCE:
+        if not isinstance(obs, dict) or obs.get("job_id") != job or obs.get("source") != source:
             return False
         if obs.get("state") != record["state"] or obs.get("transition") != transition:
             return False
@@ -856,7 +874,15 @@ def valid_record(job, record):
     return True
 
 
-def load_ledger(state_dir):
+def load_ledger(config, state_dir):
+    """Return the job records, or a fault category.
+
+    The ledger belongs to one agent_id and source. A ledger stamped with a
+    different identity is ledger-mismatch: nothing is posted from it and it
+    is not rewritten. A version 1 ledger carries no stamp and is read as the
+    Mini default identity. Records are per job, so a job dropped from the
+    config keeps its record (and its transition number) untouched.
+    """
     ledger_path = state_dir / "ledger.json"
     seal_path = state_dir / "ledger.seal"
     ledger_fd = None
@@ -881,14 +907,27 @@ def load_ledger(state_dir):
         data = strict_json(raw)
     except (UnicodeError, ValueError, RecursionError, TypeError):
         return "ledger-corrupt"
-    if not isinstance(data, dict) or set(data) != {"version", "jobs"} or data.get("version") != LEDGER_VERSION:
+    if not isinstance(data, dict):
+        return "ledger-corrupt"
+    version = data.get("version")
+    if type(version) is int and version == LEGACY_LEDGER_VERSION and set(data) == {"version", "jobs"}:
+        agent_id, source = DEFAULT_AGENT_ID, DEFAULT_SOURCE
+    elif type(version) is int and version == LEDGER_VERSION and set(data) == {"version", "agent_id", "source", "jobs"}:
+        agent_id, source = data.get("agent_id"), data.get("source")
+        if not isinstance(agent_id, str) or IDENT.fullmatch(agent_id) is None:
+            return "ledger-corrupt"
+        if not isinstance(source, str) or IDENT.fullmatch(source) is None:
+            return "ledger-corrupt"
+    else:
         return "ledger-corrupt"
     jobs = data.get("jobs")
-    if not isinstance(jobs, dict) or set(jobs) - set(JOBS):
+    if not isinstance(jobs, dict) or len(jobs) > MAX_LEDGER_JOBS:
         return "ledger-corrupt"
     for job, record in jobs.items():
-        if not valid_record(job, record):
+        if IDENT.fullmatch(job) is None or not valid_record(agent_id, source, job, record):
             return "ledger-corrupt"
+    if agent_id != config["agent_id"] or source != config["source"]:
+        return "ledger-mismatch"
     if seal_path.is_symlink():
         return "ledger-corrupt"
     if not seal_path.exists():
@@ -947,8 +986,13 @@ def write_bytes(path, data):
     return True
 
 
-def save_ledger(state_dir, jobs):
-    payload = dump_json({"version": LEDGER_VERSION, "jobs": jobs}).encode("ascii") + b"\n"
+def save_ledger(config, state_dir, jobs):
+    payload = dump_json({
+        "version": LEDGER_VERSION,
+        "agent_id": config["agent_id"],
+        "source": config["source"],
+        "jobs": jobs,
+    }).encode("ascii") + b"\n"
     if not write_bytes(state_dir / "ledger.json", payload):
         return False
     seal = state_dir / "ledger.seal"
@@ -1025,7 +1069,7 @@ def run_sweep(config, origin, token):
     return "failed"
 
 
-def fresh_record(job, state, previous):
+def fresh_record(config, job, state, previous):
     observed = now_iso()
     if previous is None:
         transition = 1
@@ -1040,7 +1084,7 @@ def fresh_record(job, state, previous):
         paused_at = observed if state == "paused" else None
     if state == "active":
         paused_at = None
-    body = observation_body(job, state, transition, observed, paused_at)
+    body = observation_body(config, job, state, transition, observed, paused_at)
     return {
         "transition": transition,
         "state": state,
@@ -1057,7 +1101,7 @@ def result_class(category):
         return category
     if category == "lost-response":
         return "lost-response"
-    if category in HALT_CLASSES or category in ("clock-not-advanced", "unreadable-domain", "ledger-corrupt", "ledger-missing"):
+    if category in HALT_CLASSES or category in ("clock-not-advanced", "unreadable-domain", "ledger-corrupt", "ledger-missing", "ledger-mismatch"):
         return category
     return "fault"
 
@@ -1097,8 +1141,8 @@ def run_locked(config, state_dir):
         append_summary(state_dir, line)
         return 1
     endpoint = origin + INGEST_PATH
-    loaded = load_ledger(state_dir)
-    summaries = []
+    loaded = load_ledger(config, state_dir)
+    summaries = ["source=" + config["source"]]
     job_fault = False
     if isinstance(loaded, str):
         summaries.append("ledger=" + loaded)
@@ -1108,7 +1152,7 @@ def run_locked(config, state_dir):
         domain = None
         domain_failed = False
         opener = request_opener()
-        for job in JOBS:
+        for job in config["jobs"]:
             record = jobs.get(job)
             if record is not None and record["halted"]:
                 summaries.append("%s=halt:%s:t%d" % (job, record["halt_class"], record["transition"]))
@@ -1128,14 +1172,14 @@ def run_locked(config, state_dir):
                 summaries.append("%s=unreadable-domain" % job)
                 job_fault = True
                 continue
-            built = fresh_record(job, classify(domain, job), record)
+            built = fresh_record(config, job, classify(domain, job), record)
             if built == "clock-not-advanced":
                 summaries.append("%s=clock-not-advanced:t%d" % (job, record["transition"]))
                 job_fault = True
                 continue
             proposed = dict(jobs)
             proposed[job] = built
-            if not save_ledger(state_dir, proposed):
+            if not save_ledger(config, state_dir, proposed):
                 summaries.append("%s=state-unavailable" % job)
                 job_fault = True
                 continue
@@ -1144,6 +1188,8 @@ def run_locked(config, state_dir):
             summaries.append("%s=%s:%s:t%d" % (job, jobs[job]["state"], result_class(category), jobs[job]["transition"]))
             if category not in SUCCESS_OUTCOMES:
                 job_fault = True
+        for job in sorted(set(jobs) - set(config["jobs"])):
+            summaries.append("%s=retained:t%d" % (job, jobs[job]["transition"]))
     sweep = run_sweep(config, origin, token)
     return finish(state_dir, summaries, sweep, job_fault)
 
@@ -1161,15 +1207,15 @@ def deliver(jobs, job, record, endpoint, token, config, opener, state_dir):
             "halted": False,
             "halt_class": None,
         }
-        if not save_ledger(state_dir, jobs):
+        if not save_ledger(config, state_dir, jobs):
             return "state-unavailable"
         return category
     if category == "lost-response":
         jobs[job] = dict(record, halted=False, halt_class=None)
-        save_ledger(state_dir, jobs)
+        save_ledger(config, state_dir, jobs)
         return category
     jobs[job] = dict(record, halted=True, halt_class=category if category in HALT_CLASSES else "unknown-response")
-    save_ledger(state_dir, jobs)
+    save_ledger(config, state_dir, jobs)
     return jobs[job]["halt_class"]
 
 
