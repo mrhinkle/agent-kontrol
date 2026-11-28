@@ -1460,6 +1460,23 @@ class Run:
         return ctx
 
     def cleanup_scenario(self, ctx: dict) -> dict:
+        """Cleanup that always returns a record. A process-table inspection failure is an incident, never a crash."""
+        try:
+            return self._cleanup_scenario(ctx)
+        except (Failure, subprocess.TimeoutExpired, OSError) as e:
+            code = "cleanup_inspection_failed"
+            self.incident = self.incident or {"code": code, "scenario": ctx.get("scenario"), "at": utc_now()}
+            sentinels = []
+            for sen in self.sentinels:
+                try:
+                    sentinels.append(sen.cleanup())
+                except Exception as err:  # the sentinel is ours; report, never mask the incident
+                    sentinels.append({"ok": False, "error": type(err).__name__})
+            self.sentinels = []
+            return {"ok": False, "code": code, "error": getattr(e, "code", type(e).__name__), "sentinels": sentinels,
+                    "retained": {"workspaces": [str(ws.root) for ws in self.workspaces]}}
+
+    def _cleanup_scenario(self, ctx: dict) -> dict:
         """Stop what the scenario started and prove every recorded process gone, also on the failure path.
 
         Survivors (a dispatcher that ignores SIGTERM, a descendant that outlived it) are an incident:
@@ -1538,6 +1555,48 @@ def base_ancestry(base: str) -> dict:
     return {"base_sha": base, "is_ancestor": rc == 0, "exit_code": rc}
 
 
+SCOPE_ALLOWED = re.compile(
+    r"(scripts/run-bridge-e2e\.py|scripts/bridge-e2e-query\.mjs|tests/fixtures/bridge-62/(issue|two-issues)\.json"
+    r"|tests/unit/test_bridge_e2e\.py|package\.json|\.github/workflows/ci\.yml|docs/evidence/bridge-62/.+)")
+NEXT_AGENTS_MARKER = "<!-- BEGIN:nextjs-agent-rules -->"
+
+
+def scope_violations(committed: list[str], untracked: list[str], report_rel: str | None,
+                     generated: set[str]) -> dict:
+    """#213 K6/K19 allowlist over the sorted union of committed and untracked paths.
+
+    Excluded, and recorded: untracked files below this run's own REPORT_DIR, and an untracked
+    AGENTS.md that next build generated in this checkout (``generated``). A committed path is never excluded.
+    """
+    excluded = sorted(p for p in untracked
+                      if (report_rel and (p == report_rel or p.startswith(report_rel + "/"))) or p in generated)
+    paths = sorted(set(committed) | (set(untracked) - set(excluded)))
+    return {"paths": paths, "excluded_untracked": excluded,
+            "outside": [p for p in paths if not SCOPE_ALLOWED.fullmatch(p)]}
+
+
+def scope_check(base: str, report_dir: Path) -> dict:
+    def lines(*args: str) -> list[str]:
+        out = subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, timeout=60)
+        if out.returncode != 0:
+            raise Failure("scope_check_failed", args=list(args))
+        return [l for l in out.stdout.splitlines() if l]
+
+    committed = lines("diff", "--name-only", f"{base}...HEAD")
+    untracked = lines("ls-files", "--others", "--exclude-standard")
+    try:
+        report_rel = str(report_dir.resolve().relative_to(REPO.resolve()))
+    except ValueError:
+        report_rel = None
+    generated = set()
+    agents = REPO / "AGENTS.md"
+    if "AGENTS.md" in untracked and agents.read_text(errors="replace").startswith(NEXT_AGENTS_MARKER):
+        generated.add("AGENTS.md")
+    result = scope_violations(committed, untracked, report_rel, generated)
+    result["command"] = f"(git diff --name-only {base}...HEAD; git ls-files --others --exclude-standard) | sort -u"
+    return result
+
+
 def acceptance(scenarios: dict) -> dict:
     def passed(*names):
         return all(scenarios.get(n, {}).get("result") == "pass" for n in names)
@@ -1563,6 +1622,7 @@ def close_ready_decision(report: dict) -> tuple[bool, str]:
         "no_fault_injection": report.get("mutation") is None,
         "base_is_ancestor": (report.get("base") or {}).get("is_ancestor") is True,
         "cleanup": cleanup.get("ok") is True and cleanup.get("run_root_removed") is True,
+        "scope_within_allowlist": (report.get("scope") or {}).get("outside") == [],
         "no_runner_failure": "failure" not in report,
     }
     if MUTATION == "close_ready_forced":
@@ -1581,6 +1641,7 @@ def close_ready_consistent(report: dict) -> bool:
     return (all(acc.get(k) is True for k in ("AC1", "AC2", "AC3"))
             and set(scen) == set(ALL_SCENARIOS) and all(v.get("result") == "pass" for v in scen.values())
             and report.get("mutation") is None and "failure" not in report
+            and (report.get("scope") or {}).get("outside") == []
             and (report.get("final_cleanup") or {}).get("ok") is True
             and (report.get("final_cleanup") or {}).get("run_root_removed") is True)
 
@@ -1624,6 +1685,9 @@ def run_main() -> int:
         report["base"] = base_ancestry(base)
         if not report["base"]["is_ancestor"]:
             raise Failure("base_not_ancestor", base=base)
+        report["scope"] = scope_check(base, report_dir)
+        if report["scope"]["outside"]:
+            raise Failure("scope_outside_allowlist", outside=report["scope"]["outside"])
         run = Run(dict(env))
         report["endpoints"] = {"mc_url": "loopback", "mc_port": run.origin.port, "database": "loopback",
                                "database_port": run.db_url.port}

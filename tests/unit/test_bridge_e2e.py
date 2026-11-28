@@ -114,6 +114,7 @@ class Endpoints(unittest.TestCase):
 class CloseReady(unittest.TestCase):
     def passing(self):
         return {"acceptance": {"AC1": True, "AC2": True, "AC3": True}, "all_scenarios_ran": True,
+                "scope": {"outside": []},
                 "scenarios": {n: {"result": "pass"} for n in runner.ALL_SCENARIOS}, "mutation": None,
                 "base": {"is_ancestor": True}, "final_cleanup": {"ok": True, "run_root_removed": True}}
 
@@ -134,6 +135,9 @@ class CloseReady(unittest.TestCase):
         report = self.passing()
         report["close_ready"] = True
         self.assertTrue(runner.close_ready_consistent(report))
+        report["scope"] = {"outside": ["src/x.ts"]}
+        self.assertFalse(runner.close_ready_consistent(report))
+        report["scope"] = {"outside": []}
         report["acceptance"]["AC2"] = False
         self.assertFalse(runner.close_ready_consistent(report))
 
@@ -216,6 +220,43 @@ class ReviewMajors(unittest.TestCase):
         finally:
             os.killpg(child.pid, signal.SIGKILL)
             child.wait()
+
+
+class ReviewRound3(unittest.TestCase):
+    def test_cleanup_inspection_failure_is_an_incident_not_a_crash(self):
+        run = runner.Run.__new__(runner.Run)
+        run.dispatchers, run.sentinels, run.proxies, run.workspaces = [], [], [], []
+        run.markers, run.incident = [{"pid": 999999, "pgid": 999999}], None
+        original = runner.process_table
+
+        def broken():
+            raise runner.Failure("process_table_unavailable")
+
+        runner.process_table = broken
+        try:
+            out = run.cleanup_scenario({})
+        finally:
+            runner.process_table = original
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["code"], "cleanup_inspection_failed")
+        self.assertEqual(run.incident["code"], "cleanup_inspection_failed")
+
+    def test_scope_allowlist(self):
+        ok = runner.scope_violations(["scripts/run-bridge-e2e.py", "package.json"], [], None, set())
+        self.assertEqual(ok["outside"], [])
+        bad = runner.scope_violations(["src/lib/store.ts"], ["agents/dispatcher/x.py"], None, set())
+        self.assertEqual(bad["outside"], ["agents/dispatcher/x.py", "src/lib/store.ts"])
+        own = runner.scope_violations([], ["bridge-e2e-report/report.json", "AGENTS.md"], "bridge-e2e-report",
+                                      {"AGENTS.md"})
+        self.assertEqual((own["outside"], own["excluded_untracked"]),
+                         ([], ["AGENTS.md", "bridge-e2e-report/report.json"]))
+        committed = runner.scope_violations(["AGENTS.md"], [], None, {"AGENTS.md"})
+        self.assertEqual(committed["outside"], ["AGENTS.md"])
+
+    def test_close_ready_refused_when_scope_is_outside(self):
+        report = CloseReady().passing()
+        report["scope"] = {"outside": ["src/x.ts"]}
+        self.assertFalse(runner.close_ready_decision(report)[0])
 
 
 class Redaction(unittest.TestCase):
