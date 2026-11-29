@@ -59,11 +59,11 @@ def isolated_env(extra=None):
     return env
 
 
-def domain_text(uid, services, disabled=None):
+def domain_text(uid, services, disabled=None, domain="user"):
     disabled = disabled or {}
     lines = [
-        "user/%d = {" % uid,
-        "  type = user",
+        "%s/%d = {" % (domain, uid),
+        "  type = %s" % domain,
         "  info = {",
         "    message = " + RAW,
         "  }",
@@ -248,20 +248,31 @@ class TestContract(unittest.TestCase):
             ("jobs not a list", {"jobs": MACBOOK_JOBS[0]}),
             ("jobs null", {"jobs": None}),
             ("unknown key", {"hostname": "macbook"}),
+            ("domain system", {"domain": "system"}),
+            ("domain upper", {"domain": "GUI"}),
+            ("domain with uid", {"domain": "gui/501"}),
+            ("domain non-string", {"domain": 1}),
+            ("domain null", {"domain": None}),
             ("unknown key next to custom identity", {**MACBOOK, "jobs": list(MACBOOK_JOBS), "host": "x"}),
             ("stale_after_minutes still pinned", {"stale_after_minutes": 31}),
-            ("domain still pinned", {"domain": "gui"}),
             ("enabled without secret or state", {"enabled": True}),
         ]
         for label, change in rejected:
             with self.subTest(label):
                 with self.assertRaises(obs.ConfigError):
                     self.load({**example, **change})
+        bare = {key: value for key, value in example.items() if key not in obs.IDENTITY_KEYS}
+        custom = {**MACBOOK, "jobs": list(MACBOOK_JOBS)}
+        for keys in (("agent_id",), ("source",), ("jobs",), ("agent_id", "source"), ("agent_id", "jobs"), ("source", "jobs")):
+            with self.subTest("partial identity " + "+".join(keys)):
+                with self.assertRaises(obs.ConfigError):
+                    self.load({**bare, **{key: custom[key] for key in keys}})
         accepted = [
             ("twenty jobs", {"jobs": many[:20]}),
             ("one-character identity", {"agent_id": "m", "source": "s"}),
             ("64-character identity", {"agent_id": "a" * 64, "source": "b" * 64, "jobs": ["c" * 64]}),
             ("custom host", {**MACBOOK, "jobs": list(MACBOOK_JOBS)}),
+            ("custom host on gui", {**MACBOOK, "jobs": list(MACBOOK_JOBS), "domain": "gui"}),
         ]
         for label, change in accepted:
             with self.subTest(label):
@@ -269,19 +280,19 @@ class TestContract(unittest.TestCase):
                 for key in ("agent_id", "source"):
                     self.assertEqual(loaded[key], change.get(key, example[key]))
                 self.assertEqual(loaded["jobs"], tuple(change.get("jobs", example["jobs"])))
+                self.assertEqual(loaded["domain"], change.get("domain", "user"))
 
     def test_missing_identity_keys_fall_back_to_the_defaults(self):
         example = json.loads(EXAMPLE.read_text())
-        for key in ("agent_id", "source", "jobs"):
+        for key in ("agent_id", "source", "jobs", "domain"):
             example.pop(key)
         loaded = self.load(example)
         self.assertEqual(loaded["agent_id"], "mini-observer")
         self.assertEqual(loaded["source"], "mini-launchd")
         self.assertEqual(loaded["jobs"], ("com.peripety.neuro-independent-review",))
-        partial = self.load({**example, "source": "macbook-launchd"})
-        self.assertEqual(partial["agent_id"], "mini-observer")
-        self.assertEqual(partial["source"], "macbook-launchd")
-        self.assertEqual(partial["jobs"], ("com.peripety.neuro-independent-review",))
+        self.assertEqual(loaded["domain"], "user")
+        with self.assertRaises(obs.ConfigError):
+            self.load({**example, "source": "macbook-launchd"})
 
     def test_plist_and_docs_stay_inert(self):
         plist = plistlib.loads(PLIST.read_bytes())
@@ -338,7 +349,7 @@ class TestParser(unittest.TestCase):
         self.running = ("283", "-", JOBS[1])
 
     def test_loaded_idle_and_running_are_active(self):
-        parsed = obs.parse_domain(domain_text(self.uid, [self.idle, self.running]), self.uid)
+        parsed = obs.parse_domain(domain_text(self.uid, [self.idle, self.running]), self.uid, "user")
         self.assertIsNotNone(parsed)
         self.assertEqual(obs.classify(parsed, JOBS[0]), "active")
         self.assertEqual(obs.classify(parsed, JOBS[1]), "active")
@@ -347,18 +358,47 @@ class TestParser(unittest.TestCase):
         both = obs.parse_domain(
             domain_text(self.uid, [self.idle, self.running], {JOBS[0]: "disabled", JOBS[1]: "enabled"}),
             self.uid,
+            "user",
         )
         self.assertEqual(obs.classify(both, JOBS[0]), "paused")
         self.assertEqual(obs.classify(both, JOBS[1]), "active")
         absent = obs.parse_domain(
             domain_text(self.uid, [self.idle], {JOBS[0]: "disabled", JOBS[1]: "enabled"}),
             self.uid,
+            "user",
         )
         self.assertEqual(obs.classify(absent, JOBS[0]), "paused")
         self.assertEqual(obs.classify(absent, JOBS[1]), "paused")
-        missing = obs.parse_domain(domain_text(self.uid, []), self.uid)
+        missing = obs.parse_domain(domain_text(self.uid, []), self.uid, "user")
         self.assertEqual(obs.classify(missing, JOBS[0]), "paused")
         self.assertEqual(obs.classify(missing, JOBS[1]), "paused")
+
+    def test_gui_domain_is_read_only_as_gui(self):
+        gui = domain_text(self.uid, [self.idle, self.running], domain="gui")
+        parsed = obs.parse_domain(gui, self.uid, "gui")
+        self.assertIsNotNone(parsed)
+        self.assertEqual(obs.classify(parsed, JOBS[0]), "active")
+        self.assertIsNone(obs.parse_domain(gui, self.uid, "user"))
+        self.assertIsNone(obs.parse_domain(domain_text(self.uid, [self.idle]), self.uid, "gui"))
+        self.assertIsNone(obs.parse_domain(gui, self.uid, "system"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            argv_log = root / "argv"
+            launch = root / "launch"
+            launch.write_text(
+                "#!%s\nimport sys\nfrom pathlib import Path\nPath(%r).write_text(' '.join(sys.argv[1:]))\n"
+                "sys.stdout.write(%r)\n" % (sys.executable, str(argv_log), gui)
+            )
+            launch.chmod(0o700)
+            read = obs.read_launchctl(str(launch), "gui", self.uid, 5)
+            self.assertEqual(argv_log.read_text(), "print gui/%d" % self.uid)
+            self.assertEqual(obs.classify(read, JOBS[1]), "active")
+            argv_log.unlink()
+            self.assertIsNone(obs.read_launchctl(str(launch), "user", self.uid, 5))
+            self.assertEqual(argv_log.read_text(), "print user/%d" % self.uid)
+            argv_log.unlink()
+            self.assertIsNone(obs.read_launchctl(str(launch), "system", self.uid, 5))
+            self.assertFalse(argv_log.exists())
 
     def test_ambiguous_domain_is_not_an_observation(self):
         good = domain_text(self.uid, [self.idle, self.running])
@@ -379,7 +419,7 @@ class TestParser(unittest.TestCase):
         ]
         self.assertGreaterEqual(len(cases), 6)
         for text in cases:
-            self.assertIsNone(obs.parse_domain(text, self.uid))
+            self.assertIsNone(obs.parse_domain(text, self.uid, "user"))
 
 
 class TestLedger(unittest.TestCase):
@@ -406,7 +446,7 @@ class TestLedger(unittest.TestCase):
     def test_failed_save_keeps_exact_pending_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = pathlib.Path(tmp)
-            config = {**MINI, "http_timeout": 1, "launchctl": "fake", "launch_timeout": 1, "sweep_timeout": 1, "sweep_once": "fake"}
+            config = {**MINI, "domain": "user", "http_timeout": 1, "launchctl": "fake", "launch_timeout": 1, "sweep_timeout": 1, "sweep_once": "fake"}
             posts = []
             sweeps = []
             with open(os.devnull, "w") as devnull, \
@@ -732,6 +772,11 @@ class TestHostIdentity(unittest.TestCase):
         sweeps = []
         domain = {"loaded": set(config["jobs"]) if loaded is None else loaded, "disabled": set()}
         err = []
+        self.launch_calls = []
+
+        def launch(path, name, uid, timeout):
+            self.launch_calls.append(name)
+            return domain
 
         def post(endpoint, body, *rest):
             posts.append(json.loads(body))
@@ -745,7 +790,7 @@ class TestHostIdentity(unittest.TestCase):
                 pass
 
         with patch.object(obs, "credential", return_value=("http://127.0.0.1:9", TOKEN)), \
-                patch.object(obs, "read_launchctl", return_value=domain), \
+                patch.object(obs, "read_launchctl", side_effect=launch), \
                 patch.object(obs, "post_observation", side_effect=post), \
                 patch.object(obs, "run_sweep", side_effect=lambda *args: sweeps.append(True) or "0"), \
                 contextlib.redirect_stderr(Capture()):
@@ -754,14 +799,15 @@ class TestHostIdentity(unittest.TestCase):
         return code, posts, "".join(err)
 
     def runtime(self, identity):
-        return {**identity, "http_timeout": 1, "launchctl": "fake", "launch_timeout": 1, "sweep_timeout": 1, "sweep_once": "fake"}
+        return {"domain": "user", **identity, "http_timeout": 1, "launchctl": "fake", "launch_timeout": 1, "sweep_timeout": 1, "sweep_once": "fake"}
 
     def test_custom_host_posts_its_own_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = pathlib.Path(tmp)
-            config = self.runtime(MACBOOK)
+            config = {**self.runtime(MACBOOK), "domain": "gui"}
             code, posts, err = self.tick(config, state, loaded={MACBOOK_JOBS[0], MACBOOK_JOBS[2]})
             self.assertEqual(code, 0, err)
+            self.assertEqual(self.launch_calls, ["gui"])
             self.assertEqual([p["observation"]["job_id"] for p in posts], list(MACBOOK_JOBS))
             for body in posts:
                 self.assertEqual(body["agent_id"], "macbook-observer")
@@ -854,6 +900,182 @@ class TestHostIdentity(unittest.TestCase):
             (state / "ledger.json").write_text(json.dumps(
                 {"version": 2, "agent_id": "macbook-observer", "source": "macbook-launchd", "jobs": {MACBOOK_JOBS[0]: forged}}))
             self.assertEqual(obs.load_ledger(config, state), "ledger-corrupt")
+
+
+class TestTickBounds(unittest.TestCase):
+    """Ledger capacity, the summary tail, and the per-tick time budget."""
+
+    runtime = TestHostIdentity.runtime
+    tick = TestHostIdentity.tick
+
+    def retained_ledger(self, config, count):
+        jobs = {}
+        for index in range(count):
+            label = "com.peripety.old-%02d" % index
+            # observed_at runs backwards with the index: old-63 is the oldest.
+            stamp = "2026-10-%02dT00:00:%02dZ" % (1 + (count - index) // 60, (count - index) % 60)
+            with patch.object(obs, "now_iso", return_value=stamp):
+                jobs[label] = dict(obs.fresh_record(config, label, "active", None), pending=None)
+        return jobs
+
+    def test_full_ledger_prunes_the_oldest_retained_records(self):
+        config = self.runtime(MACBOOK)
+        with tempfile.TemporaryDirectory() as tmp:
+            state = pathlib.Path(tmp)
+            jobs = self.retained_ledger(config, obs.MAX_LEDGER_JOBS)
+            self.assertTrue(obs.save_ledger(config, state, jobs))
+            code, posts, err = self.tick(config, state)
+            self.assertEqual(code, 0, err)
+            self.assertEqual([p["observation"]["job_id"] for p in posts], list(MACBOOK_JOBS))
+            loaded = obs.load_ledger(config, state)
+            self.assertIsInstance(loaded, dict)
+            self.assertEqual(len(loaded), obs.MAX_LEDGER_JOBS)
+            for job in MACBOOK_JOBS:
+                self.assertIn(job, loaded)
+            gone = {"com.peripety.old-61", "com.peripety.old-62", "com.peripety.old-63"}
+            self.assertFalse(gone & set(loaded))
+            for job in gone:
+                self.assertIn(job + "=pruned:t1", err)
+            self.assertIn("com.peripety.old-00", loaded)
+
+    def test_save_never_writes_a_ledger_the_loader_rejects(self):
+        config = self.runtime(MACBOOK)
+        with tempfile.TemporaryDirectory() as tmp:
+            state = pathlib.Path(tmp)
+            jobs = self.retained_ledger(config, obs.MAX_LEDGER_JOBS)
+            self.assertTrue(obs.save_ledger(config, state, jobs))
+            before = (state / "ledger.json").read_bytes()
+            extra = dict(jobs)
+            extra["com.peripety.one-too-many"] = dict(jobs["com.peripety.old-00"])
+            self.assertFalse(obs.save_ledger(config, state, extra))
+            big = {job: dict(record, pending="x" * 8000) for job, record in list(jobs.items())[:40]}
+            self.assertFalse(obs.save_ledger(config, state, big))
+            self.assertEqual((state / "ledger.json").read_bytes(), before)
+            self.assertIsInstance(obs.load_ledger(config, state), dict)
+
+    def test_summary_keeps_every_job_and_always_the_tail(self):
+        labels = ["com.peripety." + ("j%02d" % i) * 16 for i in range(20)]
+        self.assertTrue(all(len(label) <= 64 for label in labels))
+        entries = ["source=" + "s" * 64] + ["%s=active:applied:t%d" % (label, 10 ** 9) for label in labels]
+        full = obs.summary_line(entries, "0", 0)
+        self.assertLessEqual(len(full), obs.MAX_SUMMARY_LINE)
+        for entry in entries:
+            self.assertIn(entry, full)
+        self.assertTrue(full.endswith(" faults=0 sweep=0"))
+        flood = entries + ["%s=retained:t%d" % (label + "-r%d" % i, i) for i in range(200) for label in labels[:1]]
+        cut = obs.summary_line(flood, "timeout", 3)
+        self.assertLessEqual(len(cut), obs.MAX_SUMMARY_LINE)
+        self.assertTrue(cut.endswith(" faults=3 sweep=timeout"), cut[-80:])
+        self.assertRegex(cut, r" omitted=\d+ faults=3")
+        self.assertIn(entries[1], cut)
+
+    def test_one_budget_covers_every_post_in_a_tick(self):
+        plist = plistlib.loads(PLIST.read_bytes())
+        self.assertEqual(plist["StartInterval"], obs.START_INTERVAL)
+        self.assertLess(obs.TICK_POST_BUDGET + obs.SWEEP_TIMEOUT_MAX, obs.START_INTERVAL)
+        jobs = tuple("com.peripety.slow-%02d" % i for i in range(20))
+        config = {**self.runtime({**MACBOOK, "jobs": jobs}), "http_timeout": obs.HTTP_TIMEOUT_MAX}
+        clock = {"now": 1000.0}
+        timeouts = []
+
+        def slow_post(endpoint, body, token, timeout, opener):
+            timeouts.append((clock["now"], timeout))
+            clock["now"] += min(timeout, 13)
+            return "applied"
+
+        err = []
+
+        class Capture:
+            def write(self, text):
+                err.append(text)
+
+            def flush(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = pathlib.Path(tmp)
+            with patch.object(obs, "tick_clock", side_effect=lambda: clock["now"]), \
+                    patch.object(obs, "credential", return_value=("http://127.0.0.1:9", TOKEN)), \
+                    patch.object(obs, "read_launchctl", return_value={"loaded": set(jobs), "disabled": set()}), \
+                    patch.object(obs, "post_observation", side_effect=slow_post), \
+                    patch.object(obs, "run_sweep", return_value="0"), \
+                    contextlib.redirect_stderr(Capture()):
+                code = obs.run_locked(config, state)
+            text = "".join(err)
+            self.assertEqual(code, 1, text)
+            self.assertLessEqual(clock["now"] - 1000.0, obs.TICK_POST_BUDGET)
+            for started, timeout in timeouts:
+                self.assertEqual(timeout, min(obs.HTTP_TIMEOUT_MAX, 1000.0 + obs.TICK_POST_BUDGET - started))
+            posted = len(timeouts)
+            self.assertLess(posted, len(jobs))
+            deferred = [job for job in jobs if job + "=deferred" in text]
+            self.assertEqual(deferred, list(jobs[posted:]))
+            self.assertIn("faults=%d sweep=0" % len(deferred), text)
+            ledger = obs.load_ledger(config, state)
+            self.assertEqual(set(ledger), set(jobs[:posted]))
+
+        def slow_launch(path, name, uid, timeout):
+            clock["now"] += obs.TICK_POST_BUDGET
+            return {"loaded": set(jobs), "disabled": set()}
+
+        timeouts.clear()
+        err.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = pathlib.Path(tmp)
+            with patch.object(obs, "tick_clock", side_effect=lambda: clock["now"]), \
+                    patch.object(obs, "credential", return_value=("http://127.0.0.1:9", TOKEN)), \
+                    patch.object(obs, "read_launchctl", side_effect=slow_launch), \
+                    patch.object(obs, "post_observation", side_effect=slow_post), \
+                    patch.object(obs, "run_sweep", return_value="0"), \
+                    contextlib.redirect_stderr(Capture()):
+                self.assertEqual(obs.run_locked(config, state), 1)
+            self.assertEqual(timeouts, [])
+            self.assertIn("faults=%d sweep=0" % len(jobs), "".join(err))
+            self.assertFalse((state / "ledger.json").exists())
+
+        # Stored pending bodies (replays) share the same budget.
+        timeouts.clear()
+        err.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = pathlib.Path(tmp)
+            pending = {job: obs.fresh_record(config, job, "active", None) for job in jobs}
+            self.assertTrue(obs.save_ledger(config, state, pending))
+            start = clock["now"]
+            with patch.object(obs, "tick_clock", side_effect=lambda: clock["now"]), \
+                    patch.object(obs, "credential", return_value=("http://127.0.0.1:9", TOKEN)), \
+                    patch.object(obs, "read_launchctl", side_effect=AssertionError("no fresh read")), \
+                    patch.object(obs, "post_observation", side_effect=slow_post), \
+                    patch.object(obs, "run_sweep", return_value="0"), \
+                    contextlib.redirect_stderr(Capture()):
+                self.assertEqual(obs.run_locked(config, state), 1)
+            self.assertLessEqual(clock["now"] - start, obs.TICK_POST_BUDGET)
+            self.assertLess(len(timeouts), len(jobs))
+            for started, timeout in timeouts:
+                self.assertEqual(timeout, min(obs.HTTP_TIMEOUT_MAX, start + obs.TICK_POST_BUDGET - started))
+            left = obs.load_ledger(config, state)
+            for job in jobs[len(timeouts):]:
+                self.assertIn(job + "=deferred", "".join(err))
+                self.assertEqual(left[job]["pending"], pending[job]["pending"])
+
+    def test_checker_accepts_any_ident_job_and_a_placed_source(self):
+        config = self.runtime({**MACBOOK, "jobs": ("org.example.job",)})
+        body = json.loads(obs.fresh_record(config, "org.example.job", "active", None)["pending"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "a.json"
+            path.write_text(json.dumps(body))
+
+            def check(*args):
+                return subprocess.run([str(TSX), str(CHECKER), *args], cwd=str(ROOT), env=isolated_env(),
+                                      capture_output=True, text=True, timeout=60)
+
+            self.assertEqual(check(str(path), "--source", "macbook-launchd").returncode, 0)
+            self.assertEqual(check("--source", "macbook-launchd", str(path)).returncode, 0)
+            self.assertEqual(check(str(path)).returncode, 1)
+            self.assertEqual(check(str(path), "--source", "other-launchd").returncode, 1)
+            for bad in (["--source", "Bad Source", str(path)], [str(path), "--source"],
+                        ["--source", "macbook-launchd", "--source", "macbook-launchd", str(path)],
+                        ["--sauce", "x", str(path)], ["--source", "macbook-launchd"]):
+                self.assertEqual(check(*bad).returncode, 2, bad)
 
 
 class TestTransport(unittest.TestCase):
