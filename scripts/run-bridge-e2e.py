@@ -107,6 +107,14 @@ def machine_identity() -> str:
     return socket.gethostname().split(".")[0].lower()
 
 
+def user_name() -> str:
+    """The login name, or uid:<n> when the uid has no passwd entry (containers run with --user)."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return f"uid:{os.getuid()}"
+
+
 def utc_now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -1684,7 +1692,7 @@ def run_main() -> int:
     missing = [k for k in ("MC_URL", "MC_TOKEN", "DATABASE_URL", "RUN_ID", "REPORT_DIR") if not env.get(k)]
     report_dir = Path(env.get("REPORT_DIR") or "bridge-e2e-report").resolve()
     report: dict = {"spec": "mrhinkle/agent-kontrol#213 (epic #62)", "started_at": utc_now(),
-                    "tested_sha": git_head(), "machine": machine_identity(), "user": pwd.getpwuid(os.getuid()).pw_name,
+                    "tested_sha": git_head(), "machine": machine_identity(), "user": user_name(),
                     "uid": os.getuid(), "python": sys.version.split()[0], "lane_user": "not used: the #193 sudoers rule is not approved",
                     "network_claim": "application traffic only: every API and database endpoint resolved to loopback; no claim about host-wide outbound traffic",
                     "scenarios": {}, "close_ready": False}
@@ -1836,7 +1844,7 @@ def host_snapshot(label: str) -> int:
     out_dir = report_dir / "snapshots" / label
     out_dir.mkdir(parents=True, exist_ok=True)
     meta = {"label": label, "snapshot_pid": os.getpid(), "snapshot_ppid": os.getppid(), "commands": {},
-            "user": pwd.getpwuid(os.getuid()).pw_name, "hostname": socket.gethostname()}
+            "user": user_name(), "hostname": socket.gethostname()}
     keep = (run_id, str(REPO))
     for name, cmd in SNAPSHOT_COMMANDS:
         entry = {"command": " ".join(cmd), "started_at": utc_now()}
@@ -2003,7 +2011,7 @@ def host_finalize() -> int:
     ok = all(checks.values())
     host = {"ok": ok, "checks": checks, "diff_classification": classification, "process_check": procs,
             "finalized_at": utc_now(), "hostname": socket.gethostname(),
-            "user": pwd.getpwuid(os.getuid()).pw_name}
+            "user": user_name()}
     write_json(report_dir / "host-check.json", host)
     print(f"bridge-e2e host check: ok={ok} " + ",".join(k for k, v in checks.items() if not v))
     return 0 if ok else 1
