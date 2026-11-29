@@ -94,7 +94,7 @@ SNAPSHOT_COMMANDS = (
 # test misbehave in one way the runner claims to catch; the run must then fail. Unset in CI.
 # close_ready_forced injects the extra work event AND makes the decision function claim
 # close_ready; the independent consistency guard must turn the run red.
-MUTATIONS = ("close_ready_forced", "dispatcher_spawn_fail", "escape_then_fail", "dispatcher_ignores_sigterm",
+MUTATIONS = ("scope_check_timeout", "close_ready_forced", "dispatcher_spawn_fail", "escape_then_fail", "dispatcher_ignores_sigterm",
              "extra_work_event", "demo_true", "claim_unfiltered", "mc_token_present", "escaped_grandchild",
              "second_post", "extra_bridge_task")
 MUTATION: str | None = None
@@ -105,6 +105,14 @@ HOP_BY_HOP = {"connection", "keep-alive", "proxy-connection", "proxy-authorizati
 def machine_identity() -> str:
     """The dispatcher's own algorithm (L3), never the HOSTNAME bind setting."""
     return socket.gethostname().split(".")[0].lower()
+
+
+def user_name() -> str:
+    """The login name, or uid:<n> when the uid has no passwd entry (containers run with --user)."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return f"uid:{os.getuid()}"
 
 
 def utc_now() -> str:
@@ -1635,8 +1643,8 @@ def acceptance(scenarios: dict) -> dict:
     }
 
 
-def close_ready_decision(report: dict) -> tuple[bool, str]:
-    """True exactly when AC1-AC3 pass on a complete, unmutated, cleanly torn-down run."""
+def close_ready_checks(report: dict) -> dict:
+    """Every condition close_ready needs. Only scope_within_allowlist is #213-specific (see run_main)."""
     acc = report.get("acceptance") or {}
     cleanup = report.get("final_cleanup") or {}
     scenarios = report.get("scenarios") or {}
@@ -1652,6 +1660,12 @@ def close_ready_decision(report: dict) -> tuple[bool, str]:
         "scope_within_allowlist": (report.get("scope") or {}).get("outside") == [],
         "no_runner_failure": "failure" not in report,
     }
+    return checks
+
+
+def close_ready_decision(report: dict) -> tuple[bool, str]:
+    """True exactly when AC1-AC3 pass on a complete, unmutated, cleanly torn-down run within #213's scope."""
+    checks = close_ready_checks(report)
     if MUTATION == "close_ready_forced":
         return True, "FORCED by fault injection"
     failed = [k for k, v in checks.items() if not v]
@@ -1678,7 +1692,7 @@ def run_main() -> int:
     missing = [k for k in ("MC_URL", "MC_TOKEN", "DATABASE_URL", "RUN_ID", "REPORT_DIR") if not env.get(k)]
     report_dir = Path(env.get("REPORT_DIR") or "bridge-e2e-report").resolve()
     report: dict = {"spec": "mrhinkle/agent-kontrol#213 (epic #62)", "started_at": utc_now(),
-                    "tested_sha": git_head(), "machine": machine_identity(), "user": pwd.getpwuid(os.getuid()).pw_name,
+                    "tested_sha": git_head(), "machine": machine_identity(), "user": user_name(),
                     "uid": os.getuid(), "python": sys.version.split()[0], "lane_user": "not used: the #193 sudoers rule is not approved",
                     "network_claim": "application traffic only: every API and database endpoint resolved to loopback; no claim about host-wide outbound traffic",
                     "scenarios": {}, "close_ready": False}
@@ -1712,8 +1726,21 @@ def run_main() -> int:
         report["base"] = base_ancestry(base)
         if not report["base"]["is_ancestor"]:
             raise Failure("base_not_ancestor", base=base)
-        report["scope"] = scope_check(base, report_dir)
-        if report["scope"]["outside"]:
+        # Scope is #213's evidence gate, not a CI gate: this check runs on every PR, and any PR that
+        # touches other paths is out of #213's allowlist by design. Outside paths only make close_ready
+        # false. BRIDGE_E2E_SCOPE=enforce (never set in CI) restores the hard failure for #213's own run.
+        enforce = env.get("BRIDGE_E2E_SCOPE", "") == "enforce"
+        try:
+            if MUTATION == "scope_check_timeout":
+                raise subprocess.TimeoutExpired(["git", "diff"], 60)
+            report["scope"] = scope_check(base, report_dir)
+        except Exception as e:  # any scope error (git timeout, OSError, Failure) is recorded, never a crash
+            detail = getattr(e, "code", None) if isinstance(e, Failure) else str(e)
+            report["scope"] = {"error": f"{type(e).__name__}: {str(detail)[:200]}", "outside": None}
+        report["scope"]["enforced"] = enforce
+        if enforce and "error" in report["scope"]:
+            raise Failure("scope_check_error", error=report["scope"]["error"])
+        if enforce and report["scope"]["outside"]:
             raise Failure("scope_outside_allowlist", outside=report["scope"]["outside"])
         run = Run(dict(env))
         report["endpoints"] = {"mc_url": "loopback", "mc_port": run.origin.port, "database": "loopback",
@@ -1766,7 +1793,10 @@ def run_main() -> int:
             report["result"] = "fail"
             report["failure"] = {"code": "close_ready_inconsistent", "detail": {}}
             code = 1
-        if code == 0 and report["close_ready"] is not True:
+        # The run result is the scenarios, cleanup, fault and ancestor checks. A close_ready that is false
+        # only because of scope does not fail the run (or the CI step) unless scope is enforced.
+        blocking = [k for k, v in close_ready_checks(report).items() if not v and k != "scope_within_allowlist"]
+        if code == 0 and blocking:
             code = 1
         write_json(report_dir / "report.json", report)
         summary = ", ".join("%s=%s" % (k, v["result"]) for k, v in report["scenarios"].items())
@@ -1819,7 +1849,7 @@ def host_snapshot(label: str) -> int:
     out_dir = report_dir / "snapshots" / label
     out_dir.mkdir(parents=True, exist_ok=True)
     meta = {"label": label, "snapshot_pid": os.getpid(), "snapshot_ppid": os.getppid(), "commands": {},
-            "user": pwd.getpwuid(os.getuid()).pw_name, "hostname": socket.gethostname()}
+            "user": user_name(), "hostname": socket.gethostname()}
     keep = (run_id, str(REPO))
     for name, cmd in SNAPSHOT_COMMANDS:
         entry = {"command": " ".join(cmd), "started_at": utc_now()}
@@ -1986,7 +2016,7 @@ def host_finalize() -> int:
     ok = all(checks.values())
     host = {"ok": ok, "checks": checks, "diff_classification": classification, "process_check": procs,
             "finalized_at": utc_now(), "hostname": socket.gethostname(),
-            "user": pwd.getpwuid(os.getuid()).pw_name}
+            "user": user_name()}
     write_json(report_dir / "host-check.json", host)
     print(f"bridge-e2e host check: ok={ok} " + ",".join(k for k, v in checks.items() if not v))
     return 0 if ok else 1
