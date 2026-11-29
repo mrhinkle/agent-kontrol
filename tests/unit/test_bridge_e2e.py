@@ -357,7 +357,12 @@ class ScopeIsInformational(unittest.TestCase):
             def cleanup_scenario(self, ctx):
                 return {"ok": True}
 
-        runner.scope_check = lambda base, rd: {"outside": list(outside), "paths": ["package.json", *outside]}
+        def fake_scope(base, rd):
+            if isinstance(outside, BaseException):
+                raise outside
+            return {"outside": list(outside), "paths": ["package.json", *outside]}
+
+        runner.scope_check = fake_scope
         runner.base_ancestry = lambda base: {"base_sha": base, "is_ancestor": True}
         runner.Run = FakeRun
         runner.git_head = lambda: "0" * 40
@@ -389,6 +394,24 @@ class ScopeIsInformational(unittest.TestCase):
     def test_in_scope_run_is_close_ready(self):
         code, report = self.run_main_with([], enforce=False)
         self.assertEqual((code, report["close_ready"]), (0, True))
+
+    def test_scope_timeout_is_recorded_not_fatal_by_default(self):
+        code, report = self.run_main_with(subprocess.TimeoutExpired(["git", "diff"], 60), enforce=False)
+        self.assertEqual(code, 0)
+        self.assertEqual(report["result"], "pass")
+        self.assertFalse(report["close_ready"])
+        self.assertTrue(report["scope"]["error"].startswith("TimeoutExpired: "))
+
+    def test_scope_oserror_is_recorded_not_fatal_by_default(self):
+        code, report = self.run_main_with(PermissionError("AGENTS.md"), enforce=False)
+        self.assertEqual((code, report["result"], report["close_ready"]), (0, "pass", False))
+        self.assertTrue(report["scope"]["error"].startswith("PermissionError: "))
+
+    def test_scope_error_under_enforce_is_scope_check_error(self):
+        code, report = self.run_main_with(subprocess.TimeoutExpired(["git", "diff"], 60), enforce=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(report["failure"]["code"], "scope_check_error")
+        self.assertFalse(report["close_ready"])
 
     def test_enforce_still_fails(self):
         code, report = self.run_main_with(["pnpm-lock.yaml"], enforce=True)

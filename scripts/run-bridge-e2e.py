@@ -94,7 +94,7 @@ SNAPSHOT_COMMANDS = (
 # test misbehave in one way the runner claims to catch; the run must then fail. Unset in CI.
 # close_ready_forced injects the extra work event AND makes the decision function claim
 # close_ready; the independent consistency guard must turn the run red.
-MUTATIONS = ("close_ready_forced", "dispatcher_spawn_fail", "escape_then_fail", "dispatcher_ignores_sigterm",
+MUTATIONS = ("scope_check_timeout", "close_ready_forced", "dispatcher_spawn_fail", "escape_then_fail", "dispatcher_ignores_sigterm",
              "extra_work_event", "demo_true", "claim_unfiltered", "mc_token_present", "escaped_grandchild",
              "second_post", "extra_bridge_task")
 MUTATION: str | None = None
@@ -1731,11 +1731,16 @@ def run_main() -> int:
         # false. BRIDGE_E2E_SCOPE=enforce (never set in CI) restores the hard failure for #213's own run.
         enforce = env.get("BRIDGE_E2E_SCOPE", "") == "enforce"
         try:
+            if MUTATION == "scope_check_timeout":
+                raise subprocess.TimeoutExpired(["git", "diff"], 60)
             report["scope"] = scope_check(base, report_dir)
-        except Failure as f:
-            report["scope"] = {"error": f.code, "outside": None}
+        except Exception as e:  # any scope error (git timeout, OSError, Failure) is recorded, never a crash
+            detail = getattr(e, "code", None) if isinstance(e, Failure) else str(e)
+            report["scope"] = {"error": f"{type(e).__name__}: {str(detail)[:200]}", "outside": None}
         report["scope"]["enforced"] = enforce
-        if enforce and report["scope"]["outside"] != []:
+        if enforce and "error" in report["scope"]:
+            raise Failure("scope_check_error", error=report["scope"]["error"])
+        if enforce and report["scope"]["outside"]:
             raise Failure("scope_outside_allowlist", outside=report["scope"]["outside"])
         run = Run(dict(env))
         report["endpoints"] = {"mc_url": "loopback", "mc_port": run.origin.port, "database": "loopback",
