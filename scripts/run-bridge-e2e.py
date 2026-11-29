@@ -1635,8 +1635,8 @@ def acceptance(scenarios: dict) -> dict:
     }
 
 
-def close_ready_decision(report: dict) -> tuple[bool, str]:
-    """True exactly when AC1-AC3 pass on a complete, unmutated, cleanly torn-down run."""
+def close_ready_checks(report: dict) -> dict:
+    """Every condition close_ready needs. Only scope_within_allowlist is #213-specific (see run_main)."""
     acc = report.get("acceptance") or {}
     cleanup = report.get("final_cleanup") or {}
     scenarios = report.get("scenarios") or {}
@@ -1652,6 +1652,12 @@ def close_ready_decision(report: dict) -> tuple[bool, str]:
         "scope_within_allowlist": (report.get("scope") or {}).get("outside") == [],
         "no_runner_failure": "failure" not in report,
     }
+    return checks
+
+
+def close_ready_decision(report: dict) -> tuple[bool, str]:
+    """True exactly when AC1-AC3 pass on a complete, unmutated, cleanly torn-down run within #213's scope."""
+    checks = close_ready_checks(report)
     if MUTATION == "close_ready_forced":
         return True, "FORCED by fault injection"
     failed = [k for k, v in checks.items() if not v]
@@ -1712,8 +1718,16 @@ def run_main() -> int:
         report["base"] = base_ancestry(base)
         if not report["base"]["is_ancestor"]:
             raise Failure("base_not_ancestor", base=base)
-        report["scope"] = scope_check(base, report_dir)
-        if report["scope"]["outside"]:
+        # Scope is #213's evidence gate, not a CI gate: this check runs on every PR, and any PR that
+        # touches other paths is out of #213's allowlist by design. Outside paths only make close_ready
+        # false. BRIDGE_E2E_SCOPE=enforce (never set in CI) restores the hard failure for #213's own run.
+        enforce = env.get("BRIDGE_E2E_SCOPE", "") == "enforce"
+        try:
+            report["scope"] = scope_check(base, report_dir)
+        except Failure as f:
+            report["scope"] = {"error": f.code, "outside": None}
+        report["scope"]["enforced"] = enforce
+        if enforce and report["scope"]["outside"] != []:
             raise Failure("scope_outside_allowlist", outside=report["scope"]["outside"])
         run = Run(dict(env))
         report["endpoints"] = {"mc_url": "loopback", "mc_port": run.origin.port, "database": "loopback",
@@ -1766,7 +1780,10 @@ def run_main() -> int:
             report["result"] = "fail"
             report["failure"] = {"code": "close_ready_inconsistent", "detail": {}}
             code = 1
-        if code == 0 and report["close_ready"] is not True:
+        # The run result is the scenarios, cleanup, fault and ancestor checks. A close_ready that is false
+        # only because of scope does not fail the run (or the CI step) unless scope is enforced.
+        blocking = [k for k, v in close_ready_checks(report).items() if not v and k != "scope_within_allowlist"]
+        if code == 0 and blocking:
             code = 1
         write_json(report_dir / "report.json", report)
         summary = ", ".join("%s=%s" % (k, v["result"]) for k, v in report["scenarios"].items())

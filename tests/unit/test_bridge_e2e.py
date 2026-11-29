@@ -332,6 +332,71 @@ class ScopeGit(unittest.TestCase):
         self.assertEqual(out["outside"], ["src/lib/actor.ts"])
 
 
+class ScopeIsInformational(unittest.TestCase):
+    """Hotfix for the #216 blast radius: scope never fails an unrelated PR's run unless enforced."""
+
+    def run_main_with(self, outside, enforce):
+        report_holder = {}
+        saved = {k: getattr(runner, k) for k in ("scope_check", "base_ancestry", "Run", "write_json", "git_head")}
+
+        class FakeRun:
+            def __init__(self, env):
+                self.origin = self.db_url = type("U", (), {"port": 1})()
+                self.api = type("A", (), {"calls": []})()
+                self.run_root = Path(tempfile.mkdtemp())
+                self.incidents = []
+
+            def preflight(self):
+                return {}
+
+            def run_scenario(self, name):
+                return {"result": "pass", "cleanup": {"ok": True}}
+
+            incident = None
+
+            def cleanup_scenario(self, ctx):
+                return {"ok": True}
+
+        runner.scope_check = lambda base, rd: {"outside": list(outside), "paths": ["package.json", *outside]}
+        runner.base_ancestry = lambda base: {"base_sha": base, "is_ancestor": True}
+        runner.Run = FakeRun
+        runner.git_head = lambda: "0" * 40
+        runner.write_json = lambda path, payload: report_holder.update(report=payload)
+        env = {"MC_URL": "http://127.0.0.1:1", "MC_TOKEN": "t", "DATABASE_URL": "postgresql://postgres:p@127.0.0.1:1/x",
+               "RUN_ID": "unit", "REPORT_DIR": tempfile.mkdtemp()}
+        if enforce:
+            env["BRIDGE_E2E_SCOPE"] = "enforce"
+        old_env = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(env)
+        try:
+            code = runner.run_main()
+        finally:
+            os.environ.clear()
+            os.environ.update(old_env)
+            for k, v in saved.items():
+                setattr(runner, k, v)
+        return code, report_holder["report"]
+
+    def test_unrelated_pr_passes_with_close_ready_false_and_scope_recorded(self):
+        code, report = self.run_main_with(["scripts/observe-scheduler.py", "pnpm-lock.yaml"], enforce=False)
+        self.assertEqual(code, 0)
+        self.assertEqual(report["result"], "pass")
+        self.assertFalse(report["close_ready"])
+        self.assertEqual(report["scope"]["outside"], ["scripts/observe-scheduler.py", "pnpm-lock.yaml"])
+        self.assertFalse(report["scope"]["enforced"])
+
+    def test_in_scope_run_is_close_ready(self):
+        code, report = self.run_main_with([], enforce=False)
+        self.assertEqual((code, report["close_ready"]), (0, True))
+
+    def test_enforce_still_fails(self):
+        code, report = self.run_main_with(["pnpm-lock.yaml"], enforce=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(report["failure"]["code"], "scope_outside_allowlist")
+        self.assertFalse(report["close_ready"])
+
+
 class Redaction(unittest.TestCase):
     def test_secrets_urls_and_keys(self):
         r = runner.Redactor()
