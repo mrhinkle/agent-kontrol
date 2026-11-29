@@ -5,7 +5,6 @@
   "source": "mini-launchd",
   "stale_after_minutes": 30,
   "jobs": [
-    "com.missioncontrol.progress-collector",
     "com.peripety.neuro-independent-review"
   ],
   "domain": "user",
