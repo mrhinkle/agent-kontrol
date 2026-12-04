@@ -134,7 +134,7 @@ jobs:
           fi
           MC_URL=http://127.0.0.1:3999 pnpm run test:bridge-e2e
           python3 -m py_compile scripts/run-bridge-e2e.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: bridge-e2e-report, path: bridge-e2e-report/ }
 
