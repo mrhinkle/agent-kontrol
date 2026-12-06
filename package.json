@@ -4,7 +4,7 @@
   "private": true,
   "packageManager": "pnpm@10.33.0",
   "scripts": {
-    "test:ui": "npx --yes tsx@4.23.15 --test tests/ui/*.test.ts",
+    "test:ui": "NEXT_PUBLIC_MC_PROGRESS_CONFIG=\"$(cat tests/fixtures/progress-config.example.json)\" npx --yes tsx@4.23.15 --test tests/ui/*.test.ts",
     "dev": "next dev",
     "build": "node scripts/apply-schema.mjs && next build",
     "start": "next start",
