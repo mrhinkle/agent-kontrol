@@ -137,6 +137,11 @@ function childEnv(port: number): NodeJS.ProcessEnv {
   // rather than deleting it: Next.js would otherwise load a developer's
   // .env.local database URL and this run could write to it.
   env.DATABASE_URL = "";
+  // The sample data and its assertions use the example-org repos. Pin them to the
+  // fixture config so the shipped progress.config.json can list the real repos.
+  env.NEXT_PUBLIC_MC_PROGRESS_CONFIG = fs
+    .readFileSync(path.join(repoRoot(), "tests", "fixtures", "progress-config.example.json"), "utf8")
+    .trim();
   return env;
 }
 

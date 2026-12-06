@@ -1,30 +1,93 @@
 {
   "repos": [
     {
-      "repo": "example-org/app-server",
-      "label": "App Server",
-      "short": "app",
-      "color": "#f44800",
-      "blockedLabel": null
-    },
-    {
-      "repo": "example-org/web-studio",
-      "label": "Web Studio",
-      "short": "web",
+      "repo": "The-AIE/chatterbuilt",
+      "label": "Chatterbuilt",
+      "short": "cb",
       "color": "#2563eb",
       "blockedLabel": "blocked"
     },
     {
-      "repo": "example-org/agent-harness",
-      "label": "Agent Harness",
-      "short": "harness",
+      "repo": "The-AIE/Conference-OS",
+      "label": "Conference-OS",
+      "short": "cos",
+      "color": "#f44800",
+      "blockedLabel": null
+    },
+    {
+      "repo": "The-AIE/the-gibson",
+      "label": "The Gibson",
+      "short": "gibson",
       "color": "#19d2ff",
       "blockedLabel": "dependency-blocked"
+    },
+    {
+      "repo": "mrhinkle/agent-kontrol",
+      "label": "Agent Kontrol",
+      "short": "ak",
+      "color": "#7c3aed",
+      "blockedLabel": null
+    },
+    {
+      "repo": "mrhinkle/cortex",
+      "label": "Cortex",
+      "short": "cortex",
+      "color": "#059669",
+      "blockedLabel": null
+    },
+    {
+      "repo": "mrhinkle/master-skills",
+      "label": "Master Skills",
+      "short": "skills",
+      "color": "#ca8a04",
+      "blockedLabel": null
+    },
+    {
+      "repo": "mrhinkle/allthingsai-org",
+      "label": "allthingsai.org",
+      "short": "ata",
+      "color": "#db2777",
+      "blockedLabel": null
+    },
+    {
+      "repo": "mrhinkle/theaie-net",
+      "label": "theaie.net",
+      "short": "aie",
+      "color": "#0d9488",
+      "blockedLabel": null
+    },
+    {
+      "repo": "The-AIE/peripety-com",
+      "label": "peripety.com",
+      "short": "peri",
+      "color": "#ea580c",
+      "blockedLabel": null
+    },
+    {
+      "repo": "The-AIE/chatterbuilt-template",
+      "label": "Chatterbuilt Template",
+      "short": "cbt",
+      "color": "#4f46e5",
+      "blockedLabel": null
+    },
+    {
+      "repo": "mrhinkle/fleet-tooling",
+      "label": "Fleet Tooling",
+      "short": "fleet",
+      "color": "#64748b",
+      "blockedLabel": null
+    },
+    {
+      "repo": "mrhinkle/mini-gibson",
+      "label": "Mini Gibson",
+      "short": "minig",
+      "color": "#14b8a6",
+      "blockedLabel": null
     }
   ],
-  "laneBotPrefix": "agent-lanes-",
+  "laneBotPrefix": "aie-agent-lanes-",
   "sharedBotPrefixes": [
-    "shared-agent-lanes"
+    "cos-agent-lanes"
   ],
   "brief": {
     "decisionLabels": [
