@@ -2,14 +2,18 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { useFleet } from "@/components/use-fleet";
+import { AgentMetrics, DailyOverview, ProjectPulse } from "@/components/FleetOverview";
+import { FleetWatch } from "@/components/FleetWatch";
+import type { FleetDay, AgentDay } from "@/lib/fleet-today";
+import { FILTERS, matchesAgent, type Filter } from "@/lib/fleet-monitor";
+import { useFleet, useFleetSnapshot } from "@/components/use-fleet";
 import { ConversationDrawer } from "@/components/ConversationDrawer";
 import { PlatformBadge, STATUS_STYLES, StatusChip, TimeAgo } from "@/components/ui";
 import { PanelHeader } from "@/components/PanelHeader";
 import { sortAgentsByUrgency } from "@/lib/attention";
 import { buildFeed } from "@/lib/feed";
 import { sessionTitle } from "@/lib/history";
-import type { AgentStatus, Event, FleetAgent } from "@/lib/types";
+import type { Event, FleetAgent } from "@/lib/types";
 
 const FEED_LIMIT = 25;
 
@@ -39,7 +43,9 @@ function MailboxBadges({ agent }: { agent: FleetAgent }) {
   );
 }
 
-function AgentCard({ agent, events }: { agent: FleetAgent; events: Event[] }) {
+function AgentCard({ agent, events, today, ready, partial }: {
+  agent: FleetAgent; events: Event[]; today?: AgentDay; ready: boolean; partial: boolean;
+}) {
   const s = agent.current_session;
   const name = agent.display_name ?? agent.id;
   const headline = s ? sessionTitle(s, agent.platform, events) : null;
@@ -54,7 +60,7 @@ function AgentCard({ agent, events }: { agent: FleetAgent; events: Event[] }) {
         ? "border-error/40 hover:border-error/70"
         : "border-fg/10 hover:border-fg/20";
   return (
-    <div className={`flex flex-col gap-3 rounded-xl border bg-panel p-4 transition-colors ${edge}`}>
+    <div className={`flex min-w-0 flex-col gap-3 rounded-xl border bg-panel p-4 transition-colors ${edge}`}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           {/* Full name, wrapped — never truncated. */}
@@ -63,11 +69,13 @@ function AgentCard({ agent, events }: { agent: FleetAgent; events: Event[] }) {
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-2">
             <PlatformBadge platform={agent.platform} />
-            {agent.machine && <span className="mono text-[11px] text-gray-600">{agent.machine}</span>}
+            {agent.machine && <span className="mono break-all text-[11px] text-muted">{agent.machine}</span>}
           </div>
         </div>
         <div className="shrink-0">
-          <StatusChip status={agent.derived_status} />
+          {agent.derived_status === "done" && !s && !last
+            ? <span className="mono rounded-sm bg-fg/5 px-2 py-1 text-[11px] text-muted">CHECK-IN</span>
+            : <StatusChip status={agent.derived_status} />}
         </div>
       </div>
 
@@ -84,7 +92,7 @@ function AgentCard({ agent, events }: { agent: FleetAgent; events: Event[] }) {
               <div className="line-clamp-2" title={headline.title}>
                 {headline.title}
               </div>
-              <div className="mt-0.5 text-[11px] text-gray-600">No summary yet. This is the latest instruction it received.</div>
+              <div className="mt-0.5 text-[11px] text-gray-600">First recorded instruction or activity.</div>
             </div>
           ) : (
             <div className="text-[12px] text-gray-500">
@@ -93,7 +101,7 @@ function AgentCard({ agent, events }: { agent: FleetAgent; events: Event[] }) {
             </div>
           )}
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500">
-            {s.project && <span className="mono whitespace-nowrap rounded bg-accent/10 px-1.5 text-accent">{s.project}</span>}
+            {s.project && <span className="mono break-all rounded bg-accent/10 px-1.5 text-accent">{s.project}</span>}
             <span>
               started <TimeAgo iso={s.started_at} />
             </span>
@@ -118,6 +126,8 @@ function AgentCard({ agent, events }: { agent: FleetAgent; events: Event[] }) {
       )}
 
       <div className="mt-auto">
+        {ready && <AgentMetrics stats={today} partial={partial} />}
+        <div className="mono mb-1 break-all text-[11px] text-muted" title="Agent ID">{agent.id}</div>
         <div className="mb-1 flex items-center justify-between text-xs text-gray-600">
           <span>
             last seen <TimeAgo iso={agent.last_seen_at} />
@@ -160,6 +170,9 @@ function EventRow({ e, count, agent }: { e: Event; count: number; agent: FleetAg
 
 export default function FleetPage() {
   const { data, error } = useFleet();
+  const { data: day, error: dayError } = useFleetSnapshot<FleetDay>("/api/fleet/today", 60000);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
   const [showBackground, setShowBackground] = useState(false);
 
   // Urgent first: failed, needs you, active, done, offline. Within a tier the
@@ -169,40 +182,54 @@ export default function FleetPage() {
   const agents = useMemo(() => sortAgentsByUrgency(data?.agents ?? []), [data]);
   const feed = useMemo(() => buildFeed(data?.events ?? [], { showBackground, limit: FEED_LIMIT }), [data, showBackground]);
 
-  if (error && !data) return <div className="text-sm text-red-400">Failed to load fleet: {error}</div>;
+  if (error && !data) return <div className="text-sm text-red-400">Fleet unavailable · {error}</div>;
   if (!data) return <div className="animate-pulse text-sm text-gray-500">Contacting the fleet…</div>;
 
   const byId = new Map(data.agents.map((a) => [a.id, a]));
-  const count = (st: AgentStatus) => data.agents.filter((a) => a.derived_status === st).length;
-  const working = count("active");
-  const needsYou = count("waiting");
-  const failed = count("failed");
+  const stats = new Map(day?.agents.map(a => [a.id, a]));
+  const visible = agents.filter(a => matchesAgent(a, filter, query, stats.get(a.id)));
+  const filters = Object.keys(FILTERS) as Filter[];
 
   return (
     <div>
-      <div className="mb-5 flex flex-wrap items-center gap-x-6 gap-y-1">
-        <h1 className="text-lg font-semibold">Fleet</h1>
-        <div className="text-sm text-gray-500">
-          <span className="font-semibold text-success">{working}</span> working ·{" "}
-          <span className="font-semibold text-warn">{needsYou}</span> need{needsYou === 1 ? "s" : ""} you
-          {failed > 0 && (
-            <>
-              {" "}
-              · <span className="font-semibold text-error">{failed}</span> failed
-            </>
-          )}{" "}
-          · {data.agents.length} agents
+      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+        <h1 className="text-2xl font-semibold tracking-tight">Fleet</h1>
+        <div className="text-xs text-muted">
+          {error && <span role="status" className="mr-2 text-warn">Refresh failed · Showing last good data</span>}
+          Fleet snapshot <TimeAgo iso={data.generated_at} />
         </div>
-        {error && <span className="text-xs text-amber-400">Refresh failed ({error}); showing last good data.</span>}
       </div>
+      <section className="mb-6 grid rounded border border-fg/10 bg-panel lg:grid-cols-[2fr_3fr]" aria-label="Daily overview">
+        <DailyOverview day={day} error={dayError} />
+        <ProjectPulse />
+      </section>
 
+      <h2 className="mb-3 text-lg font-semibold">Agents</h2>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div role="group" aria-label="Filter agents" className="flex flex-wrap gap-1">
+          {filters.map(key => (
+            <button key={key} type="button" aria-pressed={filter === key} onClick={() => setFilter(key)}
+              className={`rounded px-3 py-2 text-sm font-medium ${filter === key ? "bg-fg text-bg" : "text-muted hover:bg-fg/5"}`}>
+              {FILTERS[key]} <span className="mono ml-1 text-xs">{agents.filter(a => matchesAgent(a, key, "", stats.get(a.id))).length}</span>
+            </button>
+          ))}
+        </div>
+        <input type="search" value={query} onChange={e => setQuery(e.target.value)} aria-label="Search agents, hosts or projects"
+          className="min-w-0 w-full rounded border border-fg/20 bg-panel px-3 py-2 text-sm sm:w-64"
+          placeholder="Agent, host or project" />
+      </div>
+      <FleetWatch key={String(data.demo)} fleet={data} />
+      {filter === "issues" && <p className="mb-3 text-xs text-muted">Waiting or failed sessions, plus unsuccessful runs and error events today. These can overlap.</p>}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {agents.map((a) => (
-          <AgentCard key={a.id} agent={a} events={data.events} />
+        {visible.map(a => (
+          <AgentCard key={a.id} agent={a} events={data.events} today={stats.get(a.id)}
+            ready={day !== null} partial={!!day?.truncated || !!day?.invalid || !!dayError} />
         ))}
-        {agents.length === 0 && (
-          <div className="col-span-full text-sm text-gray-500">
-            No agents have reported in yet. Wire up a Claude Code hook or connect the MCP server — see the README.
+        {!visible.length && (
+          <div className="col-span-full rounded border border-fg/10 bg-panel px-4 py-6 text-sm text-muted" role="status">
+            {agents.length ? <>No matching agents. <button className="text-accent underline" onClick={() => {
+              setFilter("all"); setQuery("");
+            }}>Clear filters</button></> : "No agents have reported yet. Connect a reporter or MCP client."}
           </div>
         )}
       </div>

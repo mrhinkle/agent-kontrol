@@ -38,7 +38,7 @@ export default function LoginPage() {
       <form onSubmit={submit} className="w-full max-w-sm rounded-xl border border-fg/10 bg-panel p-6">
         <div className="flex items-center gap-2 mb-4">
           <span className="inline-block h-2.5 w-2.5 rounded-full bg-error pulse-dot" />
-          <span className="font-semibold">Agent Kontrol</span>
+          <span className="font-semibold">AgentKontrol</span>
         </div>
         <label className="block text-sm text-gray-400 mb-2" htmlFor="password">
           Password

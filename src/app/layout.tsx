@@ -10,12 +10,12 @@ import "./globals.css";
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
 
 export const metadata: Metadata = {
-  title: "Agent Kontrol",
+  title: "AgentKontrol",
   description: "One control room for every AI coding agent you run: status, history, tasks, and a net-backlog progress board.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
-  const name = process.env.NEXT_PUBLIC_MC_NAME ?? "Agent Kontrol";
+  const name = process.env.NEXT_PUBLIC_MC_NAME ?? "AgentKontrol";
   // The byline and trademark notice belong to the default product name only.
   const branded = process.env.NEXT_PUBLIC_MC_NAME === undefined;
   return (
