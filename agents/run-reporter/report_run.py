@@ -20,7 +20,9 @@ class Parser(argparse.ArgumentParser):
 def instant(text):
     if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)", text):
         raise ValueError
-    return dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    # Python 3.9 and 3.10 fromisoformat accept only three or six fractional digits.
+    fmt = "%Y-%m-%dT%H:%M:%S" + (".%f" if "." in text else "") + "Z"
+    return dt.datetime.strptime(text.replace("+00:00", "Z"), fmt).replace(tzinfo=dt.timezone.utc)
 
 
 def slug(text):

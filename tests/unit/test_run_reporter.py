@@ -44,6 +44,14 @@ class RunReporterTest(unittest.TestCase):
         self.assertFalse(self.canary in out.getvalue() + err.getvalue())
         return code, out.getvalue()
 
+    def test_utc_fraction_precision_on_all_supported_pythons(self):
+        for suffix in ("Z", "+00:00"):
+            for digits in ("1", "12", "123", "1234", "12345", "123456"):
+                with self.subTest(suffix=suffix, digits=digits):
+                    at = report.instant(f"2026-11-02T13:01:00.{digits}{suffix}")
+                    self.assertEqual(at.microsecond, int(digits.ljust(6, "0")))
+                    self.assertEqual(at.utcoffset().total_seconds(), 0)
+
     def test_dry_run_without_configuration(self):
         status, raw = self.invoke(ARGS, {})
         self.assertEqual(status, 0)
