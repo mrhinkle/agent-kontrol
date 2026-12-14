@@ -66,14 +66,15 @@ function StreamPath({
   const color = STATUS_COLORS.review;
   const speed = 0.16 + seed * 0.1;
   const matches = platformMatchesFilters(stream.toPlatform, filters);
-  const lineOpacity = matches ? LINE_OPACITY : LINE_OPACITY * DIM_LINE;
+  // A confirmed reviewer who is not active keeps a still, dim arc: assigned, not engaged.
+  const lineOpacity = matches && stream.engaged ? LINE_OPACITY : LINE_OPACITY * DIM_LINE;
 
   if (!curve || !points) return null;
 
   return (
     <group>
       <Line points={points} color={color} lineWidth={1} transparent opacity={lineOpacity} />
-      {matches &&
+      {matches && stream.engaged &&
         (reducedMotion ? (
           <>
             <StreamPulse curve={curve} color={color} offset={STATIC_U[0]} speed={0} frozen />

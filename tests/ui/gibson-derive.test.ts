@@ -10,7 +10,7 @@ import {
   shortLabel,
 } from "../../src/lib/gibson-derive";
 import { AGENT_STATUS_COLORS, platformShape, STATUS_COLORS } from "../../src/lib/gibson-types";
-import type { FleetAgent, FleetResponse, Task } from "../../src/lib/types";
+import type { Event, FleetAgent, FleetResponse, Task } from "../../src/lib/types";
 
 // Synthetic data only — ids, sessions and costs are made up.
 const NOW = Date.parse("2026-10-05T20:00:00Z");
@@ -47,8 +47,13 @@ const NINE: FleetAgent[] = [
   agent("merge-captain", "hermes", null, "active", "fleet", "Hermes Merge Captain"),
 ];
 
-function fleet(agents: FleetAgent[]): FleetResponse {
-  return { demo: false, agents, events: [], generated_at: ago(0) };
+function fleet(agents: FleetAgent[], events: Event[] = []): FleetResponse {
+  return { demo: false, agents, events, generated_at: ago(0) };
+}
+
+let eventId = 0;
+function taskEvent(agentId: string, taskId: number, minutesAgo: number, detail: Record<string, unknown> = {}): Event {
+  return { id: ++eventId, agent_id: agentId, session_id: null, kind: "status", title: null, detail: { task_id: taskId, ...detail }, created_at: ago(minutesAgo) };
 }
 
 describe("aggregate: every agent Fleet knows is drawn", () => {
@@ -108,12 +113,12 @@ describe("counts are derived from drawn data", () => {
     assert.equal(m.counts.failedTasks, 0);
   });
 
-  it("drops review streams that have no reviewer agent to draw to", () => {
+  it("a reviewer platform alone draws no stream, whoever is online (#225)", () => {
     const tasks = { tasks: [task(1, "mission-control", "review", { reviewer_platform: "grok" }), task(2, "mission-control", "review", { reviewer_platform: "nobody" })] };
     const m = aggregate({ fleet: fleet(NINE), tasks, progress: { alerts: [] }, now: NOW });
-    assert.equal(m.streams.length, 1);
-    assert.equal(m.counts.streams, 1);
-    assert.equal(m.streams[0].toAgentId, "grok-mini"); // prefers an active reviewer
+    assert.equal(m.streams.length, 0);
+    assert.equal(m.counts.streams, 0);
+    assert.deepEqual(m.reviewDemand.map((d) => [d.taskId, d.platform]), [[1, "grok"], [2, "nobody"]]);
     assert.equal(m.counts.reviewTasks, 2);
   });
 
@@ -121,6 +126,83 @@ describe("counts are derived from drawn data", () => {
     const m = aggregate({ fleet: fleet(NINE), tasks: { tasks: [] }, progress: { alerts: [] }, now: NOW });
     assert.deepEqual(m.counts.byStatus, { active: 5, waiting: 0, failed: 1, done: 3, offline: 0 });
     assert.equal(m.counts.machines, 3);
+  });
+});
+
+// #225: reviewer_platform is a request. Only an agent's own report makes a handoff.
+describe("review demand is not a review handoff", () => {
+  const inReview = (extra: Partial<Task> = {}) => task(5, "site", "review", { reviewer_platform: "codex", assigned_agent: "claude-a", ...extra });
+  const scene = (agents: FleetAgent[], events: Event[] = [], t: Task = inReview()) =>
+    aggregate({ fleet: fleet(agents, events), tasks: { tasks: [t] }, progress: { alerts: [] }, now: NOW });
+  const waiting = [{ taskId: 5, title: "task 5", towerId: "site", platform: "codex" }];
+  const codexA = agent("codex-a", "codex", "mini", "active", "other");
+  const codexB = agent("codex-b", "codex", "mbp", "active", "other");
+
+  it("zero candidates: the task waits for a reviewer and stays discoverable", () => {
+    const m = scene([agent("claude-a", "claude-code", "mini", "active", "site")]);
+    assert.deepEqual(m.streams, []);
+    assert.deepEqual(m.reviewDemand, waiting);
+    assert.equal(m.counts.reviewTasks, 1);
+  });
+
+  it("one offline candidate: no edge to an agent that never accepted the task", () => {
+    const m = scene([agent("codex-a", "codex", "mini", "offline", null)]);
+    assert.deepEqual(m.streams, []);
+    assert.equal(m.counts.streams, 0);
+    assert.deepEqual(m.reviewDemand, waiting);
+  });
+
+  it("two active candidates: neither is chosen by ordering", () => {
+    const m = scene([codexA, codexB]);
+    assert.deepEqual(m.streams, []);
+    assert.deepEqual(m.reviewDemand, waiting);
+  });
+
+  it("an identified reviewer gets the handoff, counted apart from demand", () => {
+    // codex-b sorts first (machine "mbp"), so only the report can name codex-a.
+    const m = scene([codexA, codexB], [taskEvent("codex-a", 5, 3, { role: "review" })]);
+    assert.deepEqual(m.streams, [{ id: "stream-5", fromTowerId: "site", toPlatform: "codex", toAgentId: "codex-a", taskId: 5, engaged: true }]);
+    assert.equal(m.counts.streams, 1);
+    assert.deepEqual(m.reviewDemand, []);
+  });
+
+  it("a confirmed reviewer who is not active keeps the assignment but is not engaged", () => {
+    for (const status of ["offline", "done", "waiting", "failed"] as const) {
+      const m = scene([codexA, agent("codex-b", "codex", "mbp", status, null)], [taskEvent("codex-b", 5, 3, { role: "review" })]);
+      assert.equal(m.streams.length, 1, status);
+      assert.equal(m.streams[0].toAgentId, "codex-b", status);
+      assert.equal(m.streams[0].engaged, false, status);
+      assert.deepEqual(m.reviewDemand, [], status);
+    }
+  });
+
+  it("a superseded revision: a review of an older head is not a handoff for the current one", () => {
+    const stale = [taskEvent("codex-b", 5, 9, { role: "review", head_sha: "aaa111" }), taskEvent("claude-a", 5, 4, { head_sha: "bbb222" })];
+    const m = scene([codexA, codexB], stale);
+    assert.deepEqual(m.streams, []);
+    assert.deepEqual(m.reviewDemand, waiting);
+    // A review with no revision cannot be tied to the current head either.
+    const blind = scene([codexA, codexB], [taskEvent("claude-a", 5, 9, { head_sha: "bbb222" }), taskEvent("codex-b", 5, 4, { role: "review" })]);
+    assert.deepEqual(blind.streams, []);
+    const current = scene([codexA, codexB], [...stale, taskEvent("codex-b", 5, 2, { role: "review", head_sha: "bbb222" })]);
+    assert.equal(current.streams[0]?.toAgentId, "codex-b");
+    assert.deepEqual(current.reviewDemand, []);
+  });
+
+  it("evidence for another task, platform, agent or attempt identifies nobody", () => {
+    const fleetAgents = [codexA, agent("grok-a", "grok", "mini", "active", "other")];
+    const cases: Array<[string, Event[], Task?]> = [
+      ["another task", [taskEvent("codex-a", 6, 3, { role: "review" })]],
+      ["not a review report", [taskEvent("codex-a", 5, 3)]],
+      ["another platform", [taskEvent("grok-a", 5, 3, { role: "review" })]],
+      ["unknown agent", [taskEvent("codex-z", 5, 3, { role: "review" })]],
+      ["an earlier attempt", [taskEvent("codex-a", 5, 50, { role: "review" })], inReview({ claimed_at: ago(20) })],
+    ];
+    for (const [name, events, t] of cases) {
+      const m = scene(fleetAgents, events, t);
+      assert.deepEqual(m.streams, [], name);
+      assert.deepEqual(m.reviewDemand, waiting, name);
+    }
   });
 });
 

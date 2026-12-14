@@ -470,6 +470,7 @@ export function LegendPanel({
   onToggleStatus,
   onTogglePlatforms,
   onClear,
+  onSelectTask,
 }: {
   model: GibsonSceneModel;
   statusFilter: GibsonFloorStatus[];
@@ -477,6 +478,7 @@ export function LegendPanel({
   onToggleStatus: (s: GibsonFloorStatus) => void;
   onTogglePlatforms: (platforms: string[]) => void;
   onClear: () => void;
+  onSelectTask: (towerId: string, taskId: number) => void;
 }) {
   const presentPlatforms = new Set(model.orbs.map((o) => o.platform));
   return (
@@ -486,7 +488,7 @@ export function LegendPanel({
         <ul className="mt-2 space-y-1.5 leading-relaxed text-gray-400">
           <li><span className="text-gray-200">Agents</span> stand on the outer ring, grouped by machine. <span className="text-gray-200">Color = status</span>, <span className="text-gray-200">shape = platform</span>.</li>
           <li><span className="text-gray-200">Towers</span> are projects. Each <span className="text-gray-200">floor</span> is a task: dim floors at the base are done (last 7 days); glowing floors on top are open.</li>
-          <li>A <span className="text-gray-200">dashed line</span> joins an agent to the tower it is working on. A <span style={{ color: STATUS_COLORS.review }}>cyan arc</span> is a review handoff. A tall <span style={{ color: AGENT_STATUS_COLORS.failed }}>beacon</span> marks an agent that failed or is waiting on you.</li>
+          <li>A <span className="text-gray-200">dashed line</span> joins an agent to the tower it is working on. A <span style={{ color: STATUS_COLORS.review }}>cyan arc</span> is a confirmed review handoff: that agent reported it is reviewing the task. It pulses only while the reviewer is active. A review that only names a platform draws no arc and is listed under Reviews. A tall <span style={{ color: AGENT_STATUS_COLORS.failed }}>beacon</span> marks an agent that failed or is waiting on you.</li>
         </ul>
       </section>
 
@@ -507,6 +509,35 @@ export function LegendPanel({
           ))}
         </ul>
       </section>
+
+      {(model.streams.length > 0 || model.reviewDemand.length > 0) && (
+        <section>
+          <h3 className="mono pb-1 text-[10px] uppercase tracking-[0.18em] text-gray-500">
+            Reviews ({model.streams.length} confirmed · {model.reviewDemand.length} waiting for a reviewer)
+          </h3>
+          <ul className="space-y-0.5">
+            {model.reviewDemand.map((d) => (
+              <li key={d.taskId}>
+                <KeyToggle active={false} onClick={() => onSelectTask(d.towerId, d.taskId)}>
+                  <span className="min-w-0 flex-1">task #{d.taskId} · {d.title}</span>
+                  <span className="mono shrink-0 text-[10px] text-gray-400">waiting · {platformLabel(d.platform)}</span>
+                </KeyToggle>
+              </li>
+            ))}
+            {model.streams.map((s) => {
+              const reviewer = model.orbs.find((o) => o.id === s.toAgentId);
+              return (
+                <li key={s.id}>
+                  <KeyToggle active={false} onClick={() => onSelectTask(s.fromTowerId, s.taskId)}>
+                    <span className="min-w-0 flex-1">task #{s.taskId} · {reviewer?.label ?? s.toAgentId}</span>
+                    <span className="mono shrink-0 text-[10px] text-gray-400">{s.engaged ? "reviewing" : `assigned · ${AGENT_STATUS_LABELS[reviewer?.status ?? "offline"].toLowerCase()}`}</span>
+                  </KeyToggle>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
 
       <section>
         <h3 className="mono pb-1 text-[10px] uppercase tracking-[0.18em] text-gray-500">Task floors (click to filter)</h3>
