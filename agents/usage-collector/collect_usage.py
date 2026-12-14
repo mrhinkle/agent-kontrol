@@ -99,8 +99,8 @@ def load_cron_names_for_profile(profile: str, db_path: Path) -> dict[str, str]:
     return names
 
 
-# Columns we are allowed to SELECT from session_model_usage. Anything else is
-# rejected so a schema drift that adds content-like columns cannot leak.
+# Select only these columns. Ignore other metadata, including billing URLs.
+# Refuse a table with a known content column before reading any rows.
 ALLOWED_USAGE_COLS = frozenset({
     "session_id", "model", "billing_provider", "billing_mode",
     "task", "api_call_count", "input_tokens", "output_tokens", "cache_read_tokens",
@@ -179,10 +179,8 @@ def read_usage_rows(db_path: Path, since: Optional[float], until: Optional[float
             raise RuntimeError("Missing usage table")
         cols = [c[1] for c in con.execute("PRAGMA table_info(session_model_usage)")]
         for c in cols:
-            if c.lower() in FORBIDDEN_CONTENT_KEYS or c not in ALLOWED_USAGE_COLS:
-                # Unknown non-content columns are ignored; forbidden names abort.
-                if c.lower() in FORBIDDEN_CONTENT_KEYS:
-                    raise RuntimeError(f"refusing to read content-like column {c!r} from {db_path}")
+            if c.lower() in FORBIDDEN_CONTENT_KEYS:
+                raise RuntimeError("Refusing to read a content-like column")
         select_cols = [c for c in cols if c in ALLOWED_USAGE_COLS]
         q = f"SELECT {', '.join(select_cols)} FROM session_model_usage"
         params: List[Any] = []

@@ -75,6 +75,19 @@ class TestUsageDelivery(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(len(data["facts"]), 1)
 
+    def test_database_with_billing_url_is_read_without_selecting_the_url(self):
+        db_path = self.root / "state.db"
+        with contextlib.closing(sqlite3.connect(db_path)) as db:
+            db.execute("ALTER TABLE session_model_usage ADD COLUMN billing_base_url TEXT")
+            db.execute("UPDATE session_model_usage SET billing_base_url = 'https://example.invalid/private'")
+            db.commit()
+        row, = usage.read_usage_rows(db_path, None, None)
+        self.assertNotIn("billing_base_url", row)
+        code, data, error = self.dry_run()
+        self.assertEqual(code, 0)
+        self.assertEqual(data["summary"]["count"], 1)
+        self.assertNotIn("example.invalid", json.dumps(data) + error)
+
     def test_urls_are_not_emitted(self):
         fact = usage.row_to_fact("host/a", {"billing_base_url": "https://example.invalid/private"})
         self.assertNotIn("example.invalid", json.dumps(fact))
