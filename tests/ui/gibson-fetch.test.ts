@@ -61,3 +61,22 @@ test("any failed page rejects the whole poll instead of replacing good data with
     }), /tasks API 503/);
   }
 });
+
+// #224: a cursor left over at the 400-task budget means the Gibson has not seen every task.
+test("exactly 400 tasks: partial only when a cursor remains at the fetch limit", async () => {
+  for (const last of [null, "more"]) {
+    let calls = 0;
+    const result = await fetchGibsonTasks(async () => {
+      calls++;
+      return Response.json({ tasks: Array.from({ length: 200 }, (_, n) => task(n + (calls - 1) * 200)), next_cursor: calls === 1 ? "next" : last });
+    });
+    assert.equal(calls, 2);
+    assert.equal(result.tasks.length, 400);
+    assert.equal(result.partial, last !== null);
+  }
+});
+
+test("a complete short read is not partial", async () => {
+  const result = await fetchGibsonTasks(async () => Response.json({ tasks: [task(1)], next_cursor: null }));
+  assert.equal(result.partial, false);
+});

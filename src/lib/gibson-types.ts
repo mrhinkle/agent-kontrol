@@ -53,6 +53,8 @@ export interface GibsonTower {
   gridX: number; // world-space X assigned by the data layer
   gridZ: number; // world-space Z assigned by the data layer
   floors: GibsonFloor[]; // bottom-up; length drives tower height
+  /** Eligible tasks past the floor limit: counted and listed in the panel, never drawn. */
+  hidden: GibsonFloor[];
   activeAgents: number; // agents currently active on this project
   heat: number; // 0..1, recent event activity (drives glow intensity)
 }
@@ -127,7 +129,7 @@ export interface GibsonMachineLabel {
 export type GibsonBannerLevel = "nominal" | "attention" | "critical" | "unknown";
 
 export interface GibsonBannerItem {
-  key: "failed-agents" | "failed-tasks" | "waiting" | "needs-you" | "offline" | "review";
+  key: "failed-agents" | "failed-tasks" | "waiting" | "needs-you" | "partial-tasks" | "offline" | "review";
   count: number;
   label: string;
   tone: "red" | "amber" | "cyan" | "gray";
@@ -139,14 +141,25 @@ export interface GibsonBanner {
   items: GibsonBannerItem[];
 }
 
-/** Every count shown in the HUD — derived from what is actually drawn. */
+/**
+ * Every count shown in the HUD. Agents, towers, streams and openFloors are what
+ * is drawn. Health counts (openTasks, failedTasks, reviewTasks) cover every
+ * eligible task, including the ones past the floor limit.
+ */
 export interface GibsonCounts {
   agents: number;
   byStatus: Record<AgentStatus, number>;
   towers: number;
+  /** Open floors drawn. */
   openFloors: number;
+  /** Open tasks in the failure window, drawn or not. */
+  openTasks: number;
+  /** Eligible tasks (open or recently done) that are not drawn. */
+  hiddenFloors: number;
   failedTasks: number;
   reviewTasks: number;
+  /** True when the task feed had more rows than the Gibson loads. */
+  tasksPartial: boolean;
   streams: number;
   machines: number;
   /** Progress board alerts ("Needs you"); null when the progress feed is unavailable. */

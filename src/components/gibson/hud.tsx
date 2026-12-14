@@ -132,6 +132,10 @@ export function StatusBanner({
           <Link key={item.key} href="/progress" className={cls} style={style} title="Open the Progress board">
             {inner} on Progress →
           </Link>
+        ) : item.key === "partial-tasks" ? (
+          <Link key={item.key} href="/tasks" className={cls} style={style} title="The Gibson loads the newest tasks only. Older tasks, including failures, may not be shown.">
+            {inner} · see Tasks →
+          </Link>
         ) : (
           <button key={item.key} type="button" onClick={() => onItem(item.key)} className={cls} style={style}>
             {inner}
@@ -413,6 +417,8 @@ export function TowerPanel({
 }) {
   const open = tower.floors.filter((f) => f.status !== "done").reverse();
   const done = tower.floors.filter((f) => f.status === "done").reverse();
+  const hiddenOpen = tower.hidden.filter((f) => f.status !== "done");
+  const hiddenDone = tower.hidden.length - hiddenOpen.length;
   return (
     <div className="p-4">
       <div className="flex items-start justify-between gap-3">
@@ -420,7 +426,8 @@ export function TowerPanel({
           <p className="mono text-[10px] uppercase tracking-wider text-gray-500">Project tower</p>
           <h2 className="break-words text-base font-semibold text-fg">{tower.label}</h2>
           <p className="mono mt-1 text-[11px] text-gray-400">
-            {open.length} open · {done.length} done (7d) · {agents.length} agent{agents.length === 1 ? "" : "s"} on it
+            {open.length + hiddenOpen.length} open · {done.length + hiddenDone} done (7d) · {agents.length} agent{agents.length === 1 ? "" : "s"} on it
+            {tower.hidden.length > 0 && <> · {tower.hidden.length} not drawn</>}
           </p>
         </div>
         <button type="button" onClick={onClose} aria-label="Close tower details" className="-mr-1 -mt-1 rounded-md px-2 py-1 text-lg leading-none text-gray-400 hover:bg-fg/5 hover:text-fg">
@@ -441,11 +448,20 @@ export function TowerPanel({
       {open.map((f) => (
         <FloorRow key={f.taskId} floor={f} selected={f.taskId === selectedTaskId} onSelect={() => onSelectTask(f.taskId)} />
       ))}
+      {hiddenOpen.length > 0 && (
+        <>
+          <h3 className="mono px-2 pb-1 pt-4 text-[10px] uppercase tracking-[0.2em] text-gray-500">Open, not drawn ({hiddenOpen.length})</h3>
+          {hiddenOpen.map((f) => (
+            <FloorRow key={f.taskId} floor={f} selected={f.taskId === selectedTaskId} onSelect={() => onSelectTask(f.taskId)} />
+          ))}
+        </>
+      )}
       <h3 className="mono px-2 pb-1 pt-4 text-[10px] uppercase tracking-[0.2em] text-gray-500">Built (done, last 7 days)</h3>
       {done.length === 0 && <p className="px-2 text-[12px] text-gray-500">Nothing completed recently.</p>}
       {done.map((f) => (
         <FloorRow key={f.taskId} floor={f} selected={f.taskId === selectedTaskId} onSelect={() => onSelectTask(f.taskId)} />
       ))}
+      {hiddenDone > 0 && <p className="px-2 pt-1 text-[12px] text-gray-500">{hiddenDone} more done, not drawn.</p>}
     </div>
   );
 }
