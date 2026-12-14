@@ -5,7 +5,7 @@
 Three credentials protect Agent Kontrol:
 
 - The dashboard password (env `MC_DASHBOARD_PASSWORD`) gates the UI and the data routes through a session cookie named `mc_auth`. Callers get the cookie by posting the password to `POST /api/login`. The session can do everything an operator can do, including issuing agent credentials.
-- `MC_TOKEN` is a static bearer token. It has every scope. Data routes accept `Authorization: Bearer <MC_TOKEN>` as an alternative to the cookie, and the ingest routes require a bearer.
+- `MC_TOKEN` is a static bearer token. It has every scope. Most data routes accept `Authorization: Bearer <MC_TOKEN>` as an alternative to the cookie, and the ingest routes require a bearer.
 - An agent credential is a token shaped `akc_` plus 32 random bytes, base64url. Settings shows it once. It can call only the MCP tools and REST routes its scopes allow. It cannot call `GET`/`POST`/`PATCH`/`DELETE /api/settings/credentials`, and neither can `MC_TOKEN`.
 
 Secrets in query strings (`?key=`) are not supported. Send tokens in the `Authorization` header. Agent credentials are not accepted in the query string.
@@ -17,6 +17,7 @@ The `agent_credentials` table stores the label, the first 8 characters of the to
 | Route group | Accepted credentials |
 | --- | --- |
 | Dashboard UI and data routes (default) | Session cookie `mc_auth`, or `Authorization: Bearer <MC_TOKEN>` |
+| `GET /api/fleet/today` | Dashboard session only when authentication is configured |
 | `GET /api/decisions` | Session cookie, `MC_TOKEN`, or an agent credential with `decisions:read`. An agent credential without that scope, including one that holds only `decisions:write`, is denied |
 | `POST /api/decisions` | Session cookie or `MC_TOKEN` only. An agent credential is denied, including one that holds `decisions:read` or `decisions:write` |
 | `GET /api/activity` | Session cookie or `MC_TOKEN` only. An agent credential is denied, including one that holds `fleet:read`. Same boundary as `GET /api/traces` |
@@ -67,7 +68,8 @@ Machine-readable contract: [`GET /api/openapi.json`](/api/openapi.json) (OpenAPI
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| GET | `/api/fleet` | Cookie or bearer | Everything the dashboard needs in one call |
+| GET | `/api/fleet` | Cookie or bearer | Agent, session and event snapshot |
+| GET | `/api/fleet/today` | Dashboard session | Daily outcomes, task costs and seven-day usage activity |
 | GET | `/api/activity` | Session or MC_TOKEN | Write receipts and other events, newest first. An agent credential is denied, including `fleet:read`. Filters: `actor`, `kind`, `since`, `until`. Same `limit`, `cursor`, and `fields` rules as the other lists. Default limit 50. |
 | POST | `/api/ingest` | Bearer | Deterministic telemetry from hooks, watchers, and daemons |
 | GET | `/api/memory` | Cookie or bearer | Memory browser feed |
@@ -128,7 +130,11 @@ The MCP endpoint and its OAuth flow are documented in [docs/MCP.md](MCP.md).
 
 ### Fleet
 
-`GET /api/fleet` returns everything the dashboard needs in one call.
+`GET /api/fleet` returns the live agent, session and event snapshot.
+
+`GET /api/fleet/today` returns a private, uncached [daily summary](FLEET.md#read-the-numbers). It combines fleet, task and usage data. A bearer token alone does not grant access. The response includes `demo`, `since` (New York midnight), `until`, `timeZone`, `agents`, `tasks`, `priced`, `cost`, `invalid`, `truncated` and `sources`. Per-agent rows are sparse. Join `agents[].id` to Fleet by ID.
+
+The server checks up to 2,000 recent run candidates received today, including legacy wrapper events, and counts only runs that ended today through the snapshot time. It deduplicates by agent and run ID. `truncated` and `invalid` flag incomplete run totals. Work, errors and task costs are aggregated separately. A null cost or token total means no measurement. A null sources list means the usage table was unavailable. An empty list means no recent matching facts. Without a database the response is simulated.
 
 ### Ingest
 

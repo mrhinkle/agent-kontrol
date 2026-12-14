@@ -5,11 +5,13 @@
   </picture>
 </p>
 
-# Agent Kontrol
+# AgentKontrol
 
 *Agent Kontrol™ by [The AIE Network™](https://theaie.net)*
 
-One dashboard for the AI coding agents you run: Claude Code, Codex, Grok, Hermes and anything that speaks MCP. See what each is doing, queue work for them, and check whether the backlog is actually shrinking.
+A self-hosted dashboard for coding agents and the repositories they work on. Find the agent waiting for you, see which pull request has stalled, and check how much of today's work has a recorded cost.
+
+[Connect your first project and scheduled job](docs/FLEET.md) · [Compare adapters](docs/AGENTS.md)
 
 [90-second demo video](docs/demo/agent-kontrol-demo.mp4) — link to the file committed in this repository (`docs/demo/agent-kontrol-demo.mp4`). This page does not embed a player.
 
@@ -25,7 +27,7 @@ That starts Agent Kontrol with Docker Compose (or in demo mode on Node 20+ if yo
 
 ## What it does
 
-- **Fleet view.** Live status and history for every agent, from deterministic hooks and watchers, not from the agents remembering to report.
+- **Fleet view.** Search by agent, machine or project. Track daily outcomes, task costs and missing check-ins alongside GitHub progress.
 - **Task queue.** Queue work for any platform; a per-machine dispatcher runs it headless and reports result and cost. Optional cross-vendor review by a second platform.
 - **Progress board.** Net backlog (issues opened minus closed) per repo over time, because a day with many merges can still leave the backlog deeper. Choose the repos in Settings; no redeploy.
 - **MCP server.** Any MCP host can report status, read the fleet, check messages from you and claim tasks. OAuth 2.1 for hosts that support it, or a bearer token.
@@ -57,6 +59,7 @@ Optional Langfuse fleet activity export and project access: [setup and scope](do
 | Codex / ChatGPT Work | session watcher | [agents/codex](agents/codex/) |
 | Grok | dispatcher and MCP | [agents/grok](agents/grok/) |
 | Hermes | MCP and cron heartbeat | [agents/hermes](agents/hermes/) |
+| Hosted routines and CI | completed runs and optional token counts | [agents/run-reporter](agents/run-reporter/) |
 | Any machine | dispatcher (runs queued tasks) | [agents/dispatcher](agents/dispatcher/) |
 
 Full matrix: [docs/AGENTS.md](docs/AGENTS.md).

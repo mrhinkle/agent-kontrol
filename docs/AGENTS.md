@@ -13,6 +13,7 @@ This document describes the adapters that connect coding agents to Agent Kontrol
 | cowork-cloud (MCP) | Only if the agent calls `report_status` | Yes, via `check_inbox` | Yes, via MCP tools | No | No |
 | grok | Dispatcher plus MCP | Via MCP | Via the dispatcher | No | No |
 | hermes | Via MCP | Via MCP | Via MCP (`claim_task`) | Any OpenTelemetry exporter | With the usage collector |
+| [run-reporter](../agents/run-reporter/) | One outcome per scheduler invocation | No | No | No | Optional per-run token counts |
 | usage-collector | No | No | No | No | Hermes usage |
 | claude-usage-collector | No | No | No | No | Local Claude Code usage |
 | grok-usage-collector | No | No | No | No | Local Grok CLI usage |
@@ -49,6 +50,10 @@ The xAI Grok Build CLI is early beta (`grok -p`). There are two ways to connect 
 ## hermes
 
 NousResearch hermes-agent (MIT, model-agnostic). Add the MCP server URL with an `Authorization: Bearer YOUR_MC_TOKEN` header, add a persona instruction, and optionally a cron heartbeat.
+
+## run-reporter
+
+[Report a completed run](../agents/run-reporter/) from a scheduler, hosted bot or CI job. Dry runs are local. Publishing is opt-in. See [Fleet](FLEET.md) for the watch list and how to distinguish a check-in from completed work.
 
 ## progress-collector
 
