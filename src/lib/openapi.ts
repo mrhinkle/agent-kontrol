@@ -1420,6 +1420,19 @@ export function openApiDocument(): Json {
           },
         }),
       },
+      "/api/fleet/today": {
+        get: operation({
+          operationId: "getFleetToday",
+          tags: ["fleet"],
+          summary: "New York day-to-date run outcomes, reported task costs and recent usage sources.",
+          description: "Dashboard session only. Includes demo, since, until, timeZone, agents, tasks, priced, cost, invalid, truncated and sources. Only runs with complete counters contribute tokens. Missing amounts are null. Sources reflect activity in the last seven days.",
+          security: sessionOnly,
+          responses: {
+            "200": jsonResponse("Daily dashboard summary. No raw event or usage payloads.", { type: "object" }),
+            ...flatErrors,
+          },
+        }),
+      },
       "/api/ingest": {
         post: operation({
           operationId: "ingestStatus",
