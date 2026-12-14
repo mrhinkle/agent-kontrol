@@ -7,6 +7,12 @@ python3 agents/usage-collector/collect_usage.py --dry-run --roots fixtures/herme
   --machine worker-1 --since 2026-09-28 --until 2026-10-06
 ```
 
+## Before upgrading an existing collector
+
+- **Check the endpoint first.** Prior versions accepted remote plain HTTP. Publishing now requires a direct HTTPS URL outside loopback, even over a private network. Set up a direct HTTPS endpoint with a trusted certificate before upgrading a remote HTTP or redirecting installation. Do not put credentials in a URL. A dry run tests the database scan only.
+- **Check the scheduler's exit handling.** A missing table, unreadable store or no databases discovered now exits 1, including on a default scan. Earlier versions could exit 0. A partial scan can still deliver rows from healthy sources. Inspect the scan summary, repair access or select only the intended roots, then repeat the same window with the original IDs. A readable source with no activity in the window still exits 0.
+- **Keep existing identifiers.** Leave `--machine` off for databases already imported without it. Choose a new label only for a new source.
+
 ## Connect another machine
 
 1. Choose a stable, unique, non-sensitive `--machine` label of up to 64 lowercase letters, digits and separating hyphens. Keep the same label for every scan and replay of those databases.

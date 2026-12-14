@@ -30,7 +30,7 @@ Start with one repository and one scheduled job. Add an expected check-in before
 ### Read the numbers
 
 - **Today** starts at midnight in America/New_York. **Projects** uses the trailing 24 hours of collected data. A stale sync or partial baseline weakens comparisons. Simulated projects use a fixed sample.
-- **Needs attention** includes waiting or failed sessions and today's unsuccessful runs or errors. A single incident may produce both an error event and a failed run. Work events can describe several steps of one job. Heartbeats alone do not count as work.
+- **Needs attention** includes waiting or failed sessions and today's unsuccessful runs or errors. A single incident may produce both an error event and a failed run. Work events count turn starts, milestones and session ends. Multiple events can describe one job. Generic status updates, telemetry and heartbeats are excluded.
 - **Tokens** sum reported input plus output for runs with complete per-run counters. **Task cost** sums recorded dollar amounts on done or failed tasks completed today, including unassigned tasks in the fleet total. Task costs and provider charges may overlap. Never add them together.
 - **Usage activity** shows the latest recorded usage time within seven days for each supported source. Check Usage and Costs for collector status and coverage. A recent fact does not establish complete coverage. A blank source can be idle, unconfigured or failing.
 - Hosted Grok Bot routines can emit run reports independently of Grok CLI. Codex watchers and ChatGPT sessions do not provide an automatic account spending feed. A shared OpenRouter account does not assign charges to individual bots. Leave unknown counters unset.

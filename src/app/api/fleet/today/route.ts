@@ -48,7 +48,7 @@ async function readDay(now: Date): Promise<FleetDay> {
       select agent_id, count(*) filter (where kind <> 'error') as activity,
         count(*) filter (where kind = 'error') as errors
       from events where created_at >= ${since} and created_at <= ${until}
-        and kind in ('turn_start','milestone','status','session_end','error')
+        and kind in ('turn_start','milestone','session_end','error')
       group by agent_id
     `,
     db`
@@ -64,7 +64,7 @@ async function readDay(now: Date): Promise<FleetDay> {
 
 function sample(now: Date): FleetDay {
   const since = dayStart(now);
-  const activity = demoFleet().events.filter(e => e.created_at >= since && ["turn_start", "milestone", "status", "session_end"].includes(e.kind));
+  const activity = demoFleet().events.filter(e => e.created_at >= since && ["turn_start", "milestone", "session_end"].includes(e.kind));
   const tasks = demoTasks().filter(t => t.status === "done" && t.completed_at && t.completed_at >= since);
   const counts = new Map<string, number>();
   for (const event of activity) counts.set(event.agent_id, (counts.get(event.agent_id) ?? 0) + 1);
