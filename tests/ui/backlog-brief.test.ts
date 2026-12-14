@@ -102,3 +102,11 @@ it("sends counts only to a fixed gateway and returns counts when the provider fa
     assert.deepEqual(await summarizeBacklog([row()]), { counts: aggregate([row()]), summary: null });
   }
 });
+
+it("advertises only operator credentials for both optional summary operations", async () => {
+  const { openApiDocument } = await import("../../src/lib/openapi");
+  const paths = openApiDocument().paths as Record<string, Record<string, { security: unknown }>>;
+  for (const method of ["get", "post"]) {
+    assert.deepEqual(paths["/api/brief/backlog"][method].security, [{ cookieAuth: [] }, { mcToken: [] }]);
+  }
+});

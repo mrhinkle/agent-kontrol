@@ -1994,7 +1994,7 @@ export function openApiDocument(): Json {
           tags: ["progress"],
           summary: "Check whether optional external summaries are enabled.",
           description: "Signed-in operator or MC_TOKEN only. No inference request.",
-          security: cookieOrBearer,
+          security: operatorSessionOrMcToken,
           responses: {
             "200": jsonResponse("Availability only.", { type: "object", required: ["enabled"], properties: { enabled: { type: "boolean" } } }),
             ...flatErrors,
@@ -2005,7 +2005,7 @@ export function openApiDocument(): Json {
           tags: ["progress"],
           summary: "Request an optional model summary of 24-hour aggregate counts.",
           description: "Requires a same-origin signed-in operator session or MC_TOKEN. Sends only aggregate counts to the configured model and can incur usage charges. The request body is ignored. A null summary means no eligible snapshots or generation failed.",
-          security: cookieOrBearer,
+          security: operatorSessionOrMcToken,
           parameters: [{ name: "X-AK-Brief", in: "header", required: true, schema: { type: "string", enum: ["summarize"] } }],
           responses: {
             "200": jsonResponse("Measured counts and optional summary.", {
