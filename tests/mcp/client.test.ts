@@ -190,6 +190,26 @@ describe("MCP client against demo mode", { concurrency: 1 }, () => {
     assert.equal(morning?.annotations?.destructiveHint, false);
   });
 
+  it("returns a bounded structured backlog and preserves the plain morning brief", async () => {
+    const call = (args: Record<string, unknown>) =>
+      client.callTool({ name: "get_morning_brief", arguments: args });
+    assert.match(toolText(await call({}), "get_morning_brief"), /MORNING BRIEF/);
+    const first = await call({ view: "backlog", limit: 1 });
+    const page = JSON.parse(toolText(first, "get_morning_brief"));
+    assert.deepEqual(first.structuredContent, page);
+    assert.equal(page.rows.length, 1);
+    assert.equal(page.rows[0].open_prs, null);
+    assert.equal(page.coverage.fresh, 0);
+    const filtered = await call({ view: "backlog", repo: page.rows[0].repo.toUpperCase(), window: "72h" });
+    const scoped = JSON.parse(toolText(filtered, "get_morning_brief"));
+    assert.equal(scoped.window_hours, 72);
+    assert.equal(scoped.next_offset, null);
+    for (const args of [{ repo: "missing/repo" }, { view: "backlog", repo: "missing/repo" },
+      { view: "backlog", limit: 0 }, { view: "backlog", offset: -1 }]) {
+      assert.equal((await call(args)).isError, true);
+    }
+  });
+
   it("report_status then get_fleet_status shows the reported agent, labeled demo", async () => {
     const reported = toolText(
       await client.callTool({

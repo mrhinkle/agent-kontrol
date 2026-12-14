@@ -824,7 +824,7 @@ function uniqueEventRows(rows: Row[]): Row[] {
  * another casing, and `distinct on (lower(repo))` keeps one newest row for
  * that repo. The map key is the lowercased name.
  */
-async function snapshotsAt(repos: string[], beforeIso: string | null): Promise<Map<string, RepoSnapshot>> {
+export async function snapshotsAt(repos: string[], beforeIso: string | null): Promise<Map<string, RepoSnapshot>> {
   if (repos.length === 0) return new Map();
   const names = repos.map((repo) => repo.toLowerCase());
   const db = sql();

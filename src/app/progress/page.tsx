@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { BacklogBrief } from "@/components/BacklogBrief";
 import { BacklogChart } from "@/components/BacklogChart";
 import { useFleet } from "@/components/use-fleet";
 import { useProgress } from "@/components/use-progress";
@@ -453,6 +454,8 @@ export default function ProgressPage() {
           </div>
         </div>
       </div>
+
+      <BacklogBrief />
 
       {syncStale && (
         <div role="alert" className="rounded-lg border border-error/40 bg-error/10 px-4 py-3 text-[13px] text-gray-200">
