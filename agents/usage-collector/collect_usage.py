@@ -17,13 +17,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sqlite3
 import sys
-import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -35,6 +37,8 @@ from pricing import classify_costs  # noqa: E402
 ACCOUNT_ID = "hermes-mac-mini"
 SOURCE = "hermes_state"
 DEFAULT_PRICE_VERSION = PRICE_VERSION
+BATCH_SIZE = 100
+MAX_RECEIPT = 16 * 1024
 
 # cron id → name maps loaded from profile cron/jobs.json (names only; never prompts)
 _CRON_NAME_CACHE: dict[str, dict[str, str]] = {}
@@ -95,10 +99,10 @@ def load_cron_names_for_profile(profile: str, db_path: Path) -> dict[str, str]:
     return names
 
 
-# Columns we are allowed to SELECT from session_model_usage. Anything else is
-# rejected so a schema drift that adds content-like columns cannot leak.
+# Select only these columns. Ignore other metadata, including billing URLs.
+# Refuse a table with a known content column before reading any rows.
 ALLOWED_USAGE_COLS = frozenset({
-    "session_id", "model", "billing_provider", "billing_base_url", "billing_mode",
+    "session_id", "model", "billing_provider", "billing_mode",
     "task", "api_call_count", "input_tokens", "output_tokens", "cache_read_tokens",
     "cache_write_tokens", "reasoning_tokens", "estimated_cost_usd", "actual_cost_usd",
     "cost_status", "cost_source", "first_seen", "last_seen",
@@ -127,7 +131,6 @@ def discover_dbs(roots: List[Path]) -> List[Tuple[str, Path]]:
     for root in roots:
         root = root.expanduser()
         if not root.exists():
-            log(f"skip missing root: {root}")
             continue
         # Fixture layout: <root>/host/*.db and <root>/neuro/*.db
         host_dir = root / "host"
@@ -142,11 +145,11 @@ def discover_dbs(roots: List[Path]) -> List[Tuple[str, Path]]:
             continue
         # Live Mac Mini layout
         profiles = root / "profiles"
-        if profiles.is_dir():
+        root_db = root / "state.db"
+        if profiles.is_dir() or root_db.is_file():
             kind = "neuro" if "Neuro" in str(root) or "hermes-data" in str(root) else "host"
             for p in sorted(profiles.glob("*/state.db")):
                 found.append((f"{kind}/{p.parent.name}", p))
-            root_db = root / "state.db"
             if root_db.is_file():
                 found.append((f"{kind}/neuro-root" if kind == "neuro" else f"{kind}/default", root_db))
             continue
@@ -167,19 +170,17 @@ def ts_to_iso(ts: Optional[float]) -> Optional[str]:
 
 def read_usage_rows(db_path: Path, since: Optional[float], until: Optional[float]) -> List[Dict[str, Any]]:
     """Read session_model_usage read-only. Raises if forbidden columns appear."""
-    uri = f"file:{db_path}?mode=ro"
+    uri = db_path.absolute().as_uri() + "?mode=ro"
     con = sqlite3.connect(uri, uri=True)
     con.row_factory = sqlite3.Row
     try:
         tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "session_model_usage" not in tables:
-            return []
+            raise RuntimeError("Missing usage table")
         cols = [c[1] for c in con.execute("PRAGMA table_info(session_model_usage)")]
         for c in cols:
-            if c.lower() in FORBIDDEN_CONTENT_KEYS or c not in ALLOWED_USAGE_COLS:
-                # Unknown non-content columns are ignored; forbidden names abort.
-                if c.lower() in FORBIDDEN_CONTENT_KEYS:
-                    raise RuntimeError(f"refusing to read content-like column {c!r} from {db_path}")
+            if c.lower() in FORBIDDEN_CONTENT_KEYS:
+                raise RuntimeError("Refusing to read a content-like column")
         select_cols = [c for c in cols if c in ALLOWED_USAGE_COLS]
         q = f"SELECT {', '.join(select_cols)} FROM session_model_usage"
         params: List[Any] = []
@@ -203,7 +204,10 @@ def read_usage_rows(db_path: Path, since: Optional[float], until: Optional[float
         con.close()
 
 
-def row_to_fact(profile: str, row: Dict[str, Any], cron_names: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+def row_to_fact(
+    profile: str, row: Dict[str, Any], cron_names: Optional[Dict[str, str]] = None,
+    machine: Optional[str] = None,
+) -> Dict[str, Any]:
     paid, shadow, price_version = classify_costs(row)
     session_id = row.get("session_id") or ""
     task = row.get("task") or ""
@@ -213,9 +217,9 @@ def row_to_fact(profile: str, row: Dict[str, Any], cron_names: Optional[Dict[str
         cron_job_name = cron_names.get(cron_job_id.lower()) or cron_names.get(cron_job_id)
     return {
         "source": SOURCE,
-        "account_id": ACCOUNT_ID,
-        "profile": profile,
-        "session_id": session_id,
+        "account_id": f"hermes:{machine}" if machine else ACCOUNT_ID,
+        "profile": f"{machine}/{profile}" if machine else profile,
+        "session_id": f"{machine}:{session_id}" if machine and session_id else session_id,
         "model": row.get("model") or "unknown",
         "billing_provider": row.get("billing_provider") or "",
         "billing_mode": row.get("billing_mode") or "",
@@ -236,7 +240,7 @@ def row_to_fact(profile: str, row: Dict[str, Any], cron_names: Optional[Dict[str
         "last_seen_at": ts_to_iso(row.get("last_seen")) or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         # Privacy: detail may hold non-content metadata only
         "detail": {
-            "billing_base_url": row.get("billing_base_url") or "",
+            "billing_base_url": "",  # Provider URLs can contain credentials.
             "cost_source": row.get("cost_source"),
             "hermes_estimated_cost_usd": row.get("estimated_cost_usd"),
         },
@@ -247,42 +251,89 @@ def collect(
     roots: List[Path],
     since: Optional[float],
     until: Optional[float],
-) -> List[Dict[str, Any]]:
+    machine: Optional[str] = None,
+    require_all_roots: bool = False,
+) -> Tuple[List[Dict[str, Any]], int]:
     facts: List[Dict[str, Any]] = []
-    for profile, path in discover_dbs(roots):
+    failures = 0
+    databases = []
+    for root in roots:
+        try:
+            found = discover_dbs([root])
+        except OSError:
+            failures += 1
+            continue
+        if require_all_roots and not found:
+            failures += 1
+        databases.extend(found)
+    if not databases:
+        log("No Hermes databases discovered")
+        return facts, max(1, failures)
+    for profile, path in databases:
         try:
             rows = read_usage_rows(path, since, until)
-        except Exception as e:
-            log(f"ERROR reading {profile} ({path}): {e}")
+            names = load_cron_names_for_profile(profile, path)
+            batch = [row_to_fact(profile, row, names, machine) for row in rows]
+        except (sqlite3.Error, OSError, RuntimeError, TypeError, ValueError, OverflowError, AttributeError):
+            failures += 1
             continue
-        cron_names = load_cron_names_for_profile(profile, path)
-        for row in rows:
-            facts.append(row_to_fact(profile, row, cron_names))
-        log(f"{profile}: {len(rows)} rows from {path.name} (cron names={len(cron_names)})")
-    return facts
+        facts.extend(batch)
+    if failures:
+        log(f"Partial Hermes scan: {failures} unavailable roots or failed databases")
+    return facts, failures
 
 
-def post_facts(url: str, token: str, facts: List[Dict[str, Any]], kind: str) -> Dict[str, Any]:
-    body = json.dumps({
-        "collected_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "kind": kind,
-        "facts": facts,
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        url.rstrip("/") + "/api/usage/ingest",
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {token}",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError("Redirect refused")
+
+
+def post_facts(
+    url: str, token: str, facts: List[Dict[str, Any]], kind: str,
+    collected_at: Optional[str] = None,
+) -> Dict[str, Any]:
+    origin = urllib.parse.urlsplit(url)
+    local = origin.scheme == "http" and origin.hostname in ("localhost", "127.0.0.1", "::1")
+    if (not origin.hostname or (origin.scheme != "https" and not local) or
+            origin.username is not None or origin.query or origin.fragment):
+        raise ValueError("Invalid ingest URL")
+    opener = urllib.request.build_opener(NoRedirect())
+    timestamp = collected_at or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    for offset in range(0, len(facts), BATCH_SIZE):
+        batch = facts[offset:offset + BATCH_SIZE]
+        body = json.dumps({"collected_at": timestamp, "kind": kind, "facts": batch},
+                          allow_nan=False).encode("utf-8")
+        req = urllib.request.Request(
+            url.rstrip("/") + "/api/usage/ingest", data=body,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+            method="POST",
+        )
+        with opener.open(req, timeout=60) as response:
+            raw = response.read(MAX_RECEIPT + 1)
+            if response.status != 200 or len(raw) > MAX_RECEIPT:
+                raise ValueError("Unexpected ingest response")
+        receipt = json.loads(raw)
+        if (not isinstance(receipt, dict) or receipt.get("ok") is not True or
+                receipt.get("demo", False) is not False or type(receipt.get("written")) is not int or
+                receipt["written"] != len(batch)):
+            raise ValueError("Unconfirmed ingest")
+    return {"ok": True, "written": len(facts)}
+
+
+def machine_label(value: str) -> str:
+    if len(value) > 64 or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value):
+        raise argparse.ArgumentTypeError("Use a lowercase machine slug up to 64 characters")
+    return value
+
+
+class SafeParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "Invalid collector arguments. See --help.\n")
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = SafeParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--machine", type=machine_label, help="Stable non-secret machine slug for a new host")
     p.add_argument("--dry-run", action="store_true", help="Print payload JSON, do not POST")
     p.add_argument("--backfill", type=int, metavar="DAYS", help="Collect last N days of last_seen")
     p.add_argument("--since", type=str, help="ISO date (UTC) inclusive, e.g. 2026-09-28")
@@ -314,9 +365,10 @@ def default_roots() -> List[Path]:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    env_file = Path(os.environ.get("MC_ENV_FILE", Path.home() / ".claude" / "mission-control.env"))
-    load_env_file(env_file)
     args = parse_args(argv)
+    if not args.dry_run:
+        env_file = Path(os.environ.get("MC_ENV_FILE", Path.home() / ".claude" / "mission-control.env"))
+        load_env_file(env_file)
 
     since = until = None
     kind = "tick"
@@ -333,7 +385,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         kind = "backfill"
 
     roots = [Path(r) for r in args.roots] if args.roots else default_roots()
-    facts = collect(roots, since, until)
+    facts, failures = collect(roots, since, until, args.machine, require_all_roots=bool(args.roots))
     paid = sum(f["paid_cost_usd"] for f in facts)
     shadow = sum(f["shadow_cost_usd"] for f in facts)
     log(f"collected {len(facts)} facts; paid=${paid:.4f} shadow=${shadow:.4f} version={DEFAULT_PRICE_VERSION}")
@@ -345,14 +397,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         "summary": {"count": len(facts), "paid_cost_usd": round(paid, 4), "shadow_cost_usd": round(shadow, 4)},
     }
 
+    if failures:
+        payload["summary"]["failed_sources"] = failures
+
     if args.out:
         Path(args.out).write_text(json.dumps(payload, indent=2))
-        log(f"wrote {args.out}")
 
     if args.dry_run:
         json.dump(payload, sys.stdout, indent=2)
         sys.stdout.write("\n")
-        return 0
+        return 1 if failures else 0
+
+    if not facts:
+        log("No facts in this window. Nothing sent.")
+        return 1 if failures else 0
 
     mc_url = args.mc_url or os.environ.get("MC_URL")
     mc_token = args.mc_token or os.environ.get("MC_TOKEN")
@@ -360,13 +418,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         log("MC_URL / MC_TOKEN required unless --dry-run; writing nothing")
         return 2
     try:
-        result = post_facts(mc_url, mc_token, facts, kind)
-    except urllib.error.URLError as e:
-        log(f"POST failed: {e}")
+        result = post_facts(mc_url, mc_token, facts, kind, payload["collected_at"])
+    except (OSError, HTTPException, TypeError, ValueError, RecursionError):
+        log("Usage delivery unconfirmed. Earlier batches may have committed.")
         return 1
-    log(f"ingest ok: {result}")
-    return 0
+    log(f"Stored {result['written']} usage facts")
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception:
+        log("Usage collection failed. Check the input window, source files and configuration.")
+        raise SystemExit(1) from None
