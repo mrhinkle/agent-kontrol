@@ -1988,6 +1988,38 @@ export function openApiDocument(): Json {
           },
         }),
       },
+      "/api/brief/backlog": {
+        get: operation({
+          operationId: "getBacklogSummaryAvailability",
+          tags: ["progress"],
+          summary: "Check whether optional external summaries are enabled.",
+          description: "Signed-in operator or MC_TOKEN only. No inference request.",
+          security: operatorSessionOrMcToken,
+          responses: {
+            "200": jsonResponse("Availability only.", { type: "object", required: ["enabled"], properties: { enabled: { type: "boolean" } } }),
+            ...flatErrors,
+          },
+        }),
+        post: operation({
+          operationId: "summarizeBacklog",
+          tags: ["progress"],
+          summary: "Request an optional model summary of 24-hour aggregate counts.",
+          description: "Requires a same-origin signed-in operator session or MC_TOKEN. Sends only aggregate counts to the configured model and can incur usage charges. The request body is ignored. A null summary means no eligible snapshots or generation failed.",
+          security: operatorSessionOrMcToken,
+          parameters: [{ name: "X-AK-Brief", in: "header", required: true, schema: { type: "string", enum: ["summarize"] } }],
+          responses: {
+            "200": jsonResponse("Measured counts and optional summary.", {
+              type: "object", required: ["counts", "generated_at", "summary"],
+              properties: {
+                counts: { type: "object", additionalProperties: { type: ["integer", "null"] } },
+                generated_at: { type: "string", format: "date-time" },
+                summary: { type: ["string", "null"] },
+              },
+            }),
+            ...flatErrors,
+          },
+        }),
+      },
       "/api/brief/alerts": {
         get: operation({
           operationId: "getBriefAlerts",

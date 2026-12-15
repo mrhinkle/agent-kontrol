@@ -80,6 +80,8 @@ Machine-readable contract: [`GET /api/openapi.json`](/api/openapi.json) (OpenAPI
 | GET | `/api/progress/digest` | Cookie or bearer | The board as plain text, for schedulers and terminals. A failure is the JSON error body, not plain text. |
 | GET | `/api/brief` | Cookie, bearer, or `progress:read` | Morning brief. `text/plain` by default; `Accept: application/json` for the object. `window` is `24h` (default) or `72h`. A failure is the JSON error body. |
 | GET | `/api/brief/alerts` | Cookie, bearer, or `progress:read` | Threshold conditions and whether each was sent. Does not send. |
+| GET | `/api/brief/backlog` | Signed-in operator or MC_TOKEN | Check [optional summary availability](MCP.md#optional-external-summary-for-self-hosters). No model call. |
+| POST | `/api/brief/backlog` | Same-origin operator session or MC_TOKEN, plus `X-AK-Brief: summarize` | Request an optional 24-hour summary. The model receives aggregate counts. The body is ignored. |
 | POST | `/api/brief/alerts/evaluate` | Bearer `MC_TOKEN` only | Compute the same conditions. Sends only when `brief.alerts.enabled` is true. |
 | POST | `/api/progress/ingest` | Bearer | One collection tick from `scripts/collect-progress.sh` |
 | GET, POST | `/api/progress/collect` | Bearer `CRON_SECRET`, `MC_TOKEN`, or cookie | One hosted collector tick (Vercel Cron, every 5 minutes). Reads GitHub through a read-only GitHub App, or `GH_TOKEN` |
