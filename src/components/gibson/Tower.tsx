@@ -82,7 +82,7 @@ export default function Tower({
   const towerHover = useSceneHover(onHover, {
     kind: "tower",
     label: tower.label,
-    sub: `project · ${floors.filter((f) => f.status !== "done").length} open · ${floors.filter((f) => f.status === "done").length} done · ${tower.activeAgents} active agents`,
+    sub: `project · ${floors.filter((f) => f.status !== "done").length} open · ${floors.filter((f) => f.status === "done").length} done · ${tower.activeAgents} active agents${tower.hidden.length > 0 ? ` · ${tower.hidden.length} more not drawn` : ""}`,
   });
 
   const handleClick = (e: { stopPropagation: () => void }) => {

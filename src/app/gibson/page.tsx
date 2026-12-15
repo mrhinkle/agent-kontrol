@@ -19,6 +19,7 @@ import {
   type GibsonFilters,
   type GibsonFloorStatus,
   type GibsonHoverInfo,
+  type GibsonTower,
 } from "@/lib/gibson-types";
 
 function useReducedMotion(): boolean {
@@ -153,8 +154,10 @@ export default function GibsonPage() {
     } else if (key === "failed-tasks" || key === "review") {
       const status: GibsonFloorStatus = key === "failed-tasks" ? "failed" : "review";
       setStatusFilter([status]);
-      const tower = model.towers.find((t) => t.floors.some((f) => f.status === status));
-      const floor = tower?.floors.find((f) => f.status === status);
+      // A task past the floor limit has no floor to fly to, but its tower panel lists it.
+      const all = (t: GibsonTower) => [...t.floors, ...t.hidden];
+      const tower = model.towers.find((t) => all(t).some((f) => f.status === status));
+      const floor = tower && all(tower).find((f) => f.status === status);
       if (tower) selectTower(tower.id, floor?.taskId ?? null);
     }
   }
@@ -178,9 +181,10 @@ export default function GibsonPage() {
         <div className="shrink-0">
           <h1 className="text-sm font-bold tracking-[0.24em] text-fg">THE GIBSON</h1>
           {c ? (
-            <p className="mono text-[10.5px] text-gray-400" title="Every count is derived from what is drawn">
+            <p className="mono text-[10.5px] text-gray-400" title="Agents, machines and towers are what is drawn. Open tasks counts every open task, drawn or not.">
               <strong className="text-gray-200">{c.agents}</strong> agents · <strong className="text-gray-200">{c.machines}</strong> machines ·{" "}
-              <strong className="text-gray-200">{c.towers}</strong> towers · <strong className="text-gray-200">{c.openFloors}</strong> open tasks
+              <strong className="text-gray-200">{c.towers}</strong> towers · <strong className="text-gray-200">{c.openTasks}</strong> open tasks
+              {c.hiddenFloors > 0 && <> · {c.hiddenFloors} not drawn</>}
               {c.reviewTasks > 0 && <> · <span className="text-accent-core">{c.reviewTasks} in review</span></>}
               {c.byStatus.offline > 0 && <> · {c.byStatus.offline} offline</>}
             </p>
