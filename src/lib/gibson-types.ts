@@ -170,6 +170,8 @@ export interface GibsonSceneModel {
   streams: GibsonStream[];
   /** Reviews waiting for a reviewer, counted apart from streams. */
   reviewDemand: GibsonReviewDemand[];
+  /** Reviews whose reviewer cannot be told: fleet events do not reach back to the task's claim. */
+  reviewUnknown: GibsonReviewDemand[];
   machines: GibsonMachineLabel[];
   /** Radius of the agent dock ring; the camera fits to this. */
   ringRadius: number;

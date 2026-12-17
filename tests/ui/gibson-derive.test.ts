@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import React, { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { LegendPanel } from "../../src/components/gibson/hud";
 import {
   DOCK_MIN_ARC,
   aggregate,
@@ -202,6 +205,68 @@ describe("review demand is not a review handoff", () => {
       const m = scene(fleetAgents, events, t);
       assert.deepEqual(m.streams, [], name);
       assert.deepEqual(m.reviewDemand, waiting, name);
+    }
+  });
+
+  it("run telemetry is not a review report: a run_* event confirms nobody, whatever its outcome", () => {
+    for (const outcome of ["completed", "failed", "timeout", "unavailable"]) {
+      const run = { ...taskEvent("codex-a", 5, 3, { schema: "mc.run.v2", role: "review", outcome }), kind: "run_complete" };
+      const m = scene([codexA, codexB], [run]);
+      assert.deepEqual(m.streams, [], outcome);
+      assert.deepEqual(m.reviewDemand, waiting, outcome);
+    }
+    const started = scene([codexA], [{ ...taskEvent("codex-a", 5, 3, { role: "review" }), kind: "run_start" }]);
+    assert.deepEqual(started.streams, []);
+    // The agent's own report still counts, and newer run telemetry does not displace it.
+    const own = scene([codexA, codexB], [taskEvent("codex-a", 5, 6, { role: "review" }), { ...taskEvent("codex-b", 5, 2, { role: "review", outcome: "failed" }), kind: "run_complete" }]);
+    assert.equal(own.streams[0]?.toAgentId, "codex-a");
+  });
+
+  it("a newer report from an agent that cannot be the reviewer does not hide a valid one", () => {
+    const valid = taskEvent("codex-a", 5, 10, { role: "review" });
+    for (const other of ["grok-a", "codex-z"]) {
+      const m = scene([codexA, codexB, agent("grok-a", "grok", "mini", "active", "other")], [valid, taskEvent(other, 5, 3, { role: "review" })]);
+      assert.equal(m.streams[0]?.toAgentId, "codex-a", other);
+      assert.deepEqual(m.reviewDemand, [], other);
+    }
+    // Among agents on the requested platform the newest report still wins.
+    const m = scene([codexA, codexB], [valid, taskEvent("codex-b", 5, 3, { role: "review" })]);
+    assert.equal(m.streams[0]?.toAgentId, "codex-b");
+  });
+
+  it("events that do not reach back to the claim: the reviewer is unknown, not known to be missing", () => {
+    const noise = (n: number, kind = "status") => Array.from({ length: n }, (_, i) => ({ ...taskEvent("claude-a", 99, 1 + i / 10), kind }));
+    const claimed = inReview({ claimed_at: ago(60) });
+    const full = scene([codexA], noise(120), claimed);
+    assert.deepEqual(full.streams, []);
+    assert.deepEqual(full.reviewDemand, []);
+    assert.deepEqual(full.reviewUnknown, waiting);
+    // One short of the cap, or a cap reached only by background events: the window is whole.
+    for (const events of [noise(119), [...noise(119), ...noise(40, "heartbeat")]]) {
+      const m = scene([codexA], events, claimed);
+      assert.deepEqual(m.reviewDemand, waiting);
+      assert.deepEqual(m.reviewUnknown, []);
+    }
+    // A full window that still starts before the claim would hold any report.
+    assert.deepEqual(scene([codexA], noise(120), inReview({ claimed_at: ago(5) })).reviewDemand, waiting);
+    // Fleet keeps 14 days of events; with no claim time the task's creation bounds the search.
+    assert.deepEqual(scene([codexA], [], inReview({ claimed_at: ago(15 * 1440) })).reviewUnknown, waiting);
+    assert.deepEqual(scene([codexA], [], inReview({ created_at: ago(15 * 1440) })).reviewUnknown, waiting);
+    // A report inside the window still confirms.
+    assert.equal(scene([codexA], [...noise(120), taskEvent("codex-a", 5, 2, { role: "review" })], claimed).streams.length, 1);
+  });
+
+  it("Reviews rows in the key are plain buttons, not toggles (filters keep aria-pressed)", () => {
+    const model = scene([codexA], [taskEvent("codex-a", 5, 3, { role: "review" })], inReview());
+    const other = scene([codexA], [], inReview());
+    const noop = () => {};
+    (globalThis as { React?: unknown }).React = React; // tsx compiles hud.tsx with the classic JSX runtime
+    for (const m of [model, other]) {
+      const html = renderToStaticMarkup(createElement(LegendPanel, { model: m, statusFilter: [], platformFilter: [], onToggleStatus: noop, onTogglePlatforms: noop, onClear: noop, onSelectTask: noop }));
+      const reviews = html.slice(html.indexOf("Reviews ("), html.indexOf("</section>", html.indexOf("Reviews (")));
+      assert.match(reviews, /<button[^>]*>.*task #5/);
+      assert.doesNotMatch(reviews, /aria-pressed/);
+      assert.match(html, /aria-pressed="false"/);
     }
   });
 });

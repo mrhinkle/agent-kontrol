@@ -183,6 +183,7 @@ export default function GibsonPage() {
               <strong className="text-gray-200">{c.towers}</strong> towers · <strong className="text-gray-200">{c.openFloors}</strong> open tasks
               {c.reviewTasks > 0 && <> · <span className="text-accent-core">{c.reviewTasks} in review</span></>}
               {model && model.reviewDemand.length > 0 && <> · {model.reviewDemand.length} waiting for a reviewer</>}
+              {model && model.reviewUnknown.length > 0 && <> · {model.reviewUnknown.length} reviewer unknown</>}
               {c.byStatus.offline > 0 && <> · {c.byStatus.offline} offline</>}
             </p>
           ) : (

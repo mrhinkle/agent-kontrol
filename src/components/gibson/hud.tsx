@@ -450,7 +450,8 @@ export function TowerPanel({
   );
 }
 
-function KeyToggle({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
+/** A key row. Pass `active` only for a filter toggle; without it the row is a plain button. */
+function KeyToggle({ active, onClick, children }: { active?: boolean; onClick: () => void; children: ReactNode }) {
   return (
     <button
       type="button"
@@ -510,17 +511,17 @@ export function LegendPanel({
         </ul>
       </section>
 
-      {(model.streams.length > 0 || model.reviewDemand.length > 0) && (
+      {(model.streams.length > 0 || model.reviewDemand.length > 0 || model.reviewUnknown.length > 0) && (
         <section>
           <h3 className="mono pb-1 text-[10px] uppercase tracking-[0.18em] text-gray-500">
-            Reviews ({model.streams.length} confirmed · {model.reviewDemand.length} waiting for a reviewer)
+            Reviews ({model.streams.length} confirmed · {model.reviewDemand.length} waiting for a reviewer{model.reviewUnknown.length > 0 && ` · ${model.reviewUnknown.length} reviewer unknown`})
           </h3>
           <ul className="space-y-0.5">
-            {model.reviewDemand.map((d) => (
+            {[...model.reviewDemand.map((d) => ({ d, known: true })), ...model.reviewUnknown.map((d) => ({ d, known: false }))].map(({ d, known }) => (
               <li key={d.taskId}>
-                <KeyToggle active={false} onClick={() => onSelectTask(d.towerId, d.taskId)}>
+                <KeyToggle onClick={() => onSelectTask(d.towerId, d.taskId)}>
                   <span className="min-w-0 flex-1">task #{d.taskId} · {d.title}</span>
-                  <span className="mono shrink-0 text-[10px] text-gray-400">waiting · {platformLabel(d.platform)}</span>
+                  <span className="mono shrink-0 text-[10px] text-gray-400" title={known ? undefined : "Recent fleet events do not reach back to this task's claim"}>{known ? "waiting" : "reviewer unknown"} · {platformLabel(d.platform)}</span>
                 </KeyToggle>
               </li>
             ))}
@@ -528,7 +529,7 @@ export function LegendPanel({
               const reviewer = model.orbs.find((o) => o.id === s.toAgentId);
               return (
                 <li key={s.id}>
-                  <KeyToggle active={false} onClick={() => onSelectTask(s.fromTowerId, s.taskId)}>
+                  <KeyToggle onClick={() => onSelectTask(s.fromTowerId, s.taskId)}>
                     <span className="min-w-0 flex-1">task #{s.taskId} · {reviewer?.label ?? s.toAgentId}</span>
                     <span className="mono shrink-0 text-[10px] text-gray-400">{s.engaged ? "reviewing" : `assigned · ${AGENT_STATUS_LABELS[reviewer?.status ?? "offline"].toLowerCase()}`}</span>
                   </KeyToggle>

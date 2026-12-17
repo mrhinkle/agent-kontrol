@@ -263,19 +263,33 @@ export function deriveBanner(counts: GibsonCounts): GibsonBanner {
 /**
  * The agent that reported it is reviewing this task, or null. The evidence is a
  * fleet event sent by the reviewer with detail { task_id, role: "review" } and,
- * for work on a PR, head_sha. The newest report wins. It must not predate the
- * task's current claim, and once any event for the task names a head_sha the
- * report must name that same head, so a review of an older revision is dropped.
+ * for work on a PR, head_sha. Run telemetry (kind run_*) is never a report: it
+ * says a dispatcher started or finished a run, not that an agent took the review.
+ * Only an eligible agent's report is considered, and the newest of those wins. It
+ * must not predate the task's current claim, and once any event for the task
+ * names a head_sha the report must name that same head, so a review of an older
+ * revision is dropped.
  */
-function confirmedReviewer(task: Task, events: Event[]): string | null {
+function confirmedReviewer(task: Task, events: Event[], eligible: (agentId: string) => boolean): string | null {
   const claimedAt = task.claimed_at ? Date.parse(task.claimed_at) : NaN;
   const about = events
     .filter((e) => e.detail?.task_id === task.id && Number.isFinite(Date.parse(e.created_at)))
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id);
-  const report = about.find((e) => e.detail?.role === "review");
+  const report = about.find((e) => e.detail?.role === "review" && !e.kind.startsWith("run_") && eligible(e.agent_id));
   if (!report || Date.parse(report.created_at) < claimedAt) return null;
   const head = about.find((e) => typeof e.detail?.head_sha === "string")?.detail?.head_sha;
   return head === undefined || report.detail?.head_sha === head ? report.agent_id : null;
+}
+
+// Mirrors fleet() in src/lib/store.ts: /api/fleet returns the newest 120 events
+// that are not background, from the last 14 days.
+const FLEET_EVENT_CAP = 120;
+const FLEET_EVENT_AGE_MS = 14 * 86_400_000;
+
+/** The time fleet.events reaches back to. A report older than this cannot be seen here. */
+function eventsReachBackTo(events: Event[], now: number): number {
+  const times = events.filter((e) => e.kind !== "heartbeat" && e.kind !== "telemetry").map((e) => Date.parse(e.created_at)).filter(Number.isFinite);
+  return times.length >= FLEET_EVENT_CAP ? Math.min(...times) : now - FLEET_EVENT_AGE_MS;
 }
 
 export function aggregate({ fleet, tasks: tasksPayload, progress, now = Date.now() }: GibsonInputs): GibsonSceneModel {
@@ -406,17 +420,22 @@ export function aggregate({ fleet, tasks: tasksPayload, progress, now = Date.now
   });
 
   // A reviewer platform is a request, not an assignment: it becomes a stream only
-  // when confirmedReviewer finds the agent's own report. The rest is review demand.
+  // when confirmedReviewer finds the agent's own report. The rest is review demand,
+  // unless the events do not reach back to the task's claim: a report may then lie
+  // outside them, so the reviewer is unknown rather than known to be missing.
   const streams: GibsonStream[] = [];
   const reviewDemand: GibsonReviewDemand[] = [];
+  const reviewUnknown: GibsonReviewDemand[] = [];
+  const seenSince = eventsReachBackTo(fleet.events, now);
   for (const task of openTasks) {
     if (task.status !== "review" || !task.reviewer_platform) continue;
     const fromTowerId = idByLabel.get(task.project ?? "unrouted");
     if (!fromTowerId || !towerIds.has(fromTowerId)) continue;
-    const reviewerId = confirmedReviewer(task, fleet.events);
-    const target = orbs.find((o) => o.id === reviewerId && o.platform === task.reviewer_platform);
+    const onPlatform = (id: string) => orbs.some((o) => o.id === id && o.platform === task.reviewer_platform);
+    const reviewerId = confirmedReviewer(task, fleet.events, onPlatform);
+    const target = orbs.find((o) => o.id === reviewerId);
     if (target) streams.push({ id: `stream-${task.id}`, fromTowerId, toPlatform: task.reviewer_platform, toAgentId: target.id, taskId: task.id, engaged: target.status === "active" });
-    else reviewDemand.push({ taskId: task.id, title: task.title, towerId: fromTowerId, platform: task.reviewer_platform });
+    else (Date.parse(task.claimed_at ?? task.created_at) < seenSince ? reviewUnknown : reviewDemand).push({ taskId: task.id, title: task.title, towerId: fromTowerId, platform: task.reviewer_platform });
   }
 
   const partial = { towers, orbs, streams, machines };
@@ -425,6 +444,7 @@ export function aggregate({ fleet, tasks: tasksPayload, progress, now = Date.now
     demo: Boolean(fleet.demo || tasksPayload.demo),
     ...partial,
     reviewDemand,
+    reviewUnknown,
     ringRadius,
     counts,
     banner: deriveBanner(counts),
