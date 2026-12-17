@@ -171,6 +171,10 @@ export interface GibsonCounts {
   /** True when the task feed had more rows than the Gibson loads. */
   tasksPartial: boolean;
   streams: number;
+  /** Reviews waiting for a reviewer: no agent of the requested platform reported taking them. */
+  reviewDemand: number;
+  /** Reviews whose reviewer cannot be told from the fleet events on hand. */
+  reviewUnknown: number;
   machines: number;
   /** Progress board alerts ("Needs you"); null when the progress feed is unavailable. */
   needsYou: number | null;

@@ -211,7 +211,7 @@ export function layoutDocks(
 }
 
 export function deriveCounts(
-  model: Pick<GibsonSceneModel, "towers" | "orbs" | "streams" | "machines">,
+  model: Pick<GibsonSceneModel, "towers" | "orbs" | "streams" | "machines"> & Partial<Pick<GibsonSceneModel, "reviewDemand" | "reviewUnknown">>,
   needsYou: number | null,
   tasksPartial = false,
 ): GibsonCounts {
@@ -243,6 +243,8 @@ export function deriveCounts(
     reviewTasks,
     tasksPartial,
     streams: model.streams.length,
+    reviewDemand: model.reviewDemand?.length ?? 0,
+    reviewUnknown: model.reviewUnknown?.length ?? 0,
     machines: model.machines.length,
     needsYou,
   };
@@ -274,25 +276,48 @@ export function deriveBanner(counts: GibsonCounts): GibsonBanner {
   return { level: "nominal", headline: "All systems nominal", items };
 }
 
+/** A task id as event detail carries it: a number, or the same id as text (queue receipts send text). */
+function taskKey(value: unknown): string | null {
+  if (typeof value === "number") return Number.isSafeInteger(value) && value > 0 ? String(value) : null;
+  return typeof value === "string" && /^[1-9]\d*$/.test(value) ? value : null;
+}
+
+interface TaskEvent { event: Event; at: number }
+
+/** Fleet events grouped by the task they name, newest first. Built once per aggregate(). */
+function eventsByTask(events: Event[]): Map<string, TaskEvent[]> {
+  const byTask = new Map<string, TaskEvent[]>();
+  for (const event of events) {
+    const key = taskKey(event.detail?.task_id);
+    const at = Date.parse(event.created_at);
+    if (key === null || !Number.isFinite(at)) continue;
+    const list = byTask.get(key);
+    if (list) list.push({ event, at });
+    else byTask.set(key, [{ event, at }]);
+  }
+  for (const list of byTask.values()) list.sort((a, b) => b.at - a.at || b.event.id - a.event.id);
+  return byTask;
+}
+
 /**
- * The agent that reported it is reviewing this task, or null. The evidence is a
- * fleet event sent by the reviewer with detail { task_id, role: "review" } and,
- * for work on a PR, head_sha. Run telemetry (kind run_*) is never a report: it
- * says a dispatcher started or finished a run, not that an agent took the review.
- * Only an eligible agent's report is considered, and the newest of those wins. It
- * must not predate the task's current claim, and once any event for the task
- * names a head_sha the report must name that same head, so a review of an older
- * revision is dropped.
+ * The agent that reported it is reviewing this task, or null. `about` is the
+ * task's events, newest first. The evidence is a fleet event sent by the
+ * reviewer with detail { task_id, role: "review" } and, for work on a PR,
+ * head_sha. Run telemetry (kind run_*) is never a report: it says a dispatcher
+ * started or finished a run, not that an agent took the review. Only an eligible
+ * agent's report is considered, and the newest of those wins. It must not
+ * predate the task's current claim, or the task's creation when it has no claim.
+ * The current revision is the newest head_sha named by an event that is not a
+ * reviewer's statement (detail.role "review"), so a review cannot make its own
+ * head the current one. Once such a head is known the report must name it, and
+ * a review of an older revision is dropped. With no such head the report stands.
  */
-function confirmedReviewer(task: Task, events: Event[], eligible: (agentId: string) => boolean): string | null {
-  const claimedAt = task.claimed_at ? Date.parse(task.claimed_at) : NaN;
-  const about = events
-    .filter((e) => e.detail?.task_id === task.id && Number.isFinite(Date.parse(e.created_at)))
-    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id);
-  const report = about.find((e) => e.detail?.role === "review" && !e.kind.startsWith("run_") && eligible(e.agent_id));
-  if (!report || Date.parse(report.created_at) < claimedAt) return null;
-  const head = about.find((e) => typeof e.detail?.head_sha === "string")?.detail?.head_sha;
-  return head === undefined || report.detail?.head_sha === head ? report.agent_id : null;
+function confirmedReviewer(task: Task, about: TaskEvent[], eligible: (agentId: string) => boolean): string | null {
+  const since = Date.parse(task.claimed_at ?? task.created_at);
+  const report = about.find(({ event: e }) => e.detail?.role === "review" && !e.kind.startsWith("run_") && eligible(e.agent_id));
+  if (!report || report.at < since) return null;
+  const head = about.find(({ event: e }) => e.detail?.role !== "review" && typeof e.detail?.head_sha === "string")?.event.detail?.head_sha;
+  return head === undefined || report.event.detail?.head_sha === head ? report.event.agent_id : null;
 }
 
 // Mirrors fleet() in src/lib/store.ts: /api/fleet returns the newest 120 events
@@ -444,24 +469,23 @@ export function aggregate({ fleet, tasks: tasksPayload, progress, now = Date.now
   const reviewDemand: GibsonReviewDemand[] = [];
   const reviewUnknown: GibsonReviewDemand[] = [];
   const seenSince = eventsReachBackTo(fleet.events, now);
+  const taskEvents = eventsByTask(fleet.events);
   for (const task of openTasks) {
     if (task.status !== "review" || !task.reviewer_platform) continue;
     const fromTowerId = idByLabel.get(task.project ?? "unrouted");
     if (!fromTowerId || !towerIds.has(fromTowerId)) continue;
     const onPlatform = (id: string) => orbs.some((o) => o.id === id && o.platform === task.reviewer_platform);
-    const reviewerId = confirmedReviewer(task, fleet.events, onPlatform);
+    const reviewerId = confirmedReviewer(task, taskEvents.get(String(task.id)) ?? [], onPlatform);
     const target = orbs.find((o) => o.id === reviewerId);
     if (target) streams.push({ id: `stream-${task.id}`, fromTowerId, toPlatform: task.reviewer_platform, toAgentId: target.id, taskId: task.id, engaged: target.status === "active" });
     else (Date.parse(task.claimed_at ?? task.created_at) < seenSince ? reviewUnknown : reviewDemand).push({ taskId: task.id, title: task.title, towerId: fromTowerId, platform: task.reviewer_platform });
   }
 
-  const partial = { towers, orbs, streams, machines };
+  const partial = { towers, orbs, streams, reviewDemand, reviewUnknown, machines };
   const counts = deriveCounts(partial, progress ? progress.alerts.length : null, Boolean(tasksPayload.partial));
   return {
     demo: Boolean(fleet.demo || tasksPayload.demo),
     ...partial,
-    reviewDemand,
-    reviewUnknown,
     ringRadius,
     counts,
     banner: deriveBanner(counts),

@@ -234,6 +234,45 @@ describe("review demand is not a review handoff", () => {
     assert.equal(m.streams[0]?.toAgentId, "codex-b");
   });
 
+  it("a late review of an older head does not make that head the current one", () => {
+    // The author names bbb222 first; the reviewer, still on aaa111, reports after it.
+    const late = [taskEvent("claude-a", 5, 4, { head_sha: "bbb222" }), taskEvent("codex-b", 5, 2, { role: "review", head_sha: "aaa111" })];
+    const m = scene([codexA, codexB], late);
+    assert.deepEqual(m.streams, []);
+    assert.deepEqual(m.reviewDemand, waiting);
+    // Run telemetry for a review is a reviewer-side statement too.
+    const run = { ...taskEvent("codex-b", 5, 1, { role: "review", head_sha: "aaa111" }), kind: "run_complete" };
+    assert.deepEqual(scene([codexA, codexB], [...late, run]).streams, []);
+    // With no head named outside a review, the report stands as before.
+    assert.equal(scene([codexA, codexB], [late[1]]).streams[0]?.toAgentId, "codex-b");
+  });
+
+  it("a report that names the task id as text confirms the reviewer", () => {
+    const m = scene([codexA, codexB], [taskEvent("codex-a", 5, 3, { role: "review", task_id: "5" })]);
+    assert.equal(m.streams[0]?.toAgentId, "codex-a");
+    assert.deepEqual(m.reviewDemand, []);
+    for (const id of ["05", "5.0", " 5", "", null, 5.5]) {
+      assert.deepEqual(scene([codexA], [taskEvent("codex-a", 5, 3, { role: "review", task_id: id })]).streams, [], String(id));
+    }
+  });
+
+  it("an unclaimed task: a report from before the task existed confirms nobody", () => {
+    const early = scene([codexA], [taskEvent("codex-a", 5, 200, { role: "review" })], inReview({ claimed_at: null, created_at: ago(120) }));
+    assert.deepEqual(early.streams, []);
+    assert.deepEqual(early.reviewDemand, waiting);
+    const after = scene([codexA], [taskEvent("codex-a", 5, 100, { role: "review" })], inReview({ claimed_at: null, created_at: ago(120) }));
+    assert.equal(after.streams[0]?.toAgentId, "codex-a");
+  });
+
+  it("counts carry review demand and unknown reviewers, apart from confirmed handoffs", () => {
+    const m = scene([codexA], [], inReview());
+    assert.deepEqual([m.counts.streams, m.counts.reviewDemand, m.counts.reviewUnknown], [0, 1, 0]);
+    const unknown = scene([codexA], [], inReview({ claimed_at: ago(15 * 1440) }));
+    assert.deepEqual([unknown.counts.reviewDemand, unknown.counts.reviewUnknown], [0, 1]);
+    const confirmed = scene([codexA], [taskEvent("codex-a", 5, 3, { role: "review" })]);
+    assert.deepEqual([confirmed.counts.streams, confirmed.counts.reviewDemand, confirmed.counts.reviewUnknown], [1, 0, 0]);
+  });
+
   it("events that do not reach back to the claim: the reviewer is unknown, not known to be missing", () => {
     const noise = (n: number, kind = "status") => Array.from({ length: n }, (_, i) => ({ ...taskEvent("claude-a", 99, 1 + i / 10), kind }));
     const claimed = inReview({ claimed_at: ago(60) });
