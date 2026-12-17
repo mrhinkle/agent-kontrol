@@ -190,8 +190,13 @@ function link(url: string | null): string | null {
   } catch { return null; }
 }
 
+/**
+ * Milliseconds for a timestamp that names its own offset (`Z` or `+hh:mm`), or
+ * null. A time with no offset is read in the host's timezone, so the same
+ * evidence would order differently from one host to the next.
+ */
 function instant(value: unknown): number | null {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(value)) return null;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return null;
   const ms = Date.parse(value);
   return Number.isNaN(ms) ? null : ms;
 }
@@ -240,10 +245,10 @@ function checksStep(r: Receipt): Draft {
       else if (FAILED_CONCLUSIONS.has(g.conclusion)) history.push({ kind: "check_failed", revision: head, at: g.completedAt, source: null });
     }
     if (here.length === 0) { gaps.add("check_missing"); continue; }
-    // The newest run at this head decides. Runs that cannot be ordered and disagree decide nothing.
-    const times = here.map((g) => instant(g.completedAt)), newest = Math.max(...times.map((t) => t ?? -Infinity));
-    const deciding = here.length === 1 ? here : times.includes(null) ? here : here.filter((_, i) => times[i] === newest);
-    const results = new Set(deciding.map((g) => (g.conclusion === "success" ? "pass" : FAILED_CONCLUSIONS.has(g.conclusion) ? "fail" : "open")));
+    // The receipt names no attempt and no attempt order, and an older run can finish
+    // after a newer one, so completedAt does not say which run decides the check.
+    // Runs at this head count only when they all agree. Otherwise they decide nothing.
+    const results = new Set(here.map((g) => (g.conclusion === "success" ? "pass" : FAILED_CONCLUSIONS.has(g.conclusion) ? "fail" : "open")));
     if (results.size !== 1 || results.has("open")) gaps.add("check_inconclusive");
     else if (results.has("fail")) failed = true;
   }

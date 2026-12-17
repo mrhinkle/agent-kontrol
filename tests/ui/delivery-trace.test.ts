@@ -193,15 +193,21 @@ describe("delivery trace: review and checks", () => {
     assert.equal(deriveDeliveryTrace(input({ receipt: open(), releases: null, outcomes: null })).state, "open");
   });
 
-  it("the newest run at the head decides a check, and earlier failures are kept", () => {
+  it("runs of one check at the head decide it only when they agree, and failures are kept", () => {
     const checks = (gates: Json[], over: Json = {}) => step(deriveDeliveryTrace(input({ receipt: receipt({ gates, ...over }) })), "checks");
-    const rerun = checks([gate({ conclusion: "failure", completedAt: "2026-11-23T10:00:00Z" }), gate()]);
-    assert.equal(rerun.state, "verified");
-    assert.deepEqual(rerun.history.map((h) => h.kind), ["check_failed"]);
-    assert.equal(checks([gate(), gate({ conclusion: "failure", completedAt: "2026-11-23T10:09:00Z" })]).state, "failed");
-    // Two runs that disagree and cannot be ordered decide nothing.
+    assert.equal(checks([gate({ completedAt: "2026-11-23T10:00:00Z" }), gate()]).state, "verified");
+    assert.equal(checks([gate({ conclusion: "failure", completedAt: "2026-11-23T10:00:00Z" }), gate({ conclusion: "timed_out" })]).state, "failed");
+    // The receipt has no attempt order: an older success can finish after a newer
+    // failure. Runs that disagree decide nothing, whichever one completed last.
+    const olderPassFinishesLast = checks([gate({ conclusion: "failure", completedAt: "2026-11-23T10:00:00Z" }), gate()]);
+    assert.deepEqual([olderPassFinishesLast.state, olderPassFinishesLast.gaps], ["unknown", ["check_inconclusive"]]);
+    assert.deepEqual(olderPassFinishesLast.history.map((h) => h.kind), ["check_failed"]);
+    const whole = deriveDeliveryTrace(input({ receipt: receipt({ gates: [gate({ conclusion: "failure", completedAt: "2026-11-23T10:00:00Z" }), gate()] }) }));
+    assert.deepEqual([whole.state, whole.last_verified, whole.next_missing], ["released", "review", "checks"]);
+    assert.equal(checks([gate(), gate({ conclusion: "failure", completedAt: "2026-11-23T10:09:00Z" })]).state, "unknown");
     assert.equal(checks([gate({ conclusion: "failure" }), gate()]).state, "unknown");
     assert.equal(checks([gate({ conclusion: "failure", completedAt: null }), gate()]).state, "unknown");
+    assert.equal(checks([gate(), gate({ conclusion: "neutral", completedAt: "2026-11-23T10:00:00Z" })]).state, "unknown");
     for (const conclusion of ["neutral", "skipped", "unknown"]) assert.deepEqual(checks([gate({ conclusion })]).gaps, ["check_inconclusive"]);
     assert.equal(checks([gate()], { requiredChecks: { status: "unknown", entries: [] } }).state, "unknown");
     assert.equal(checks([gate()], { paginationExhausted: false }).state, "unknown");
@@ -244,6 +250,18 @@ describe("delivery trace: failed attempts and reversions", () => {
     assert.deepEqual([conflict.state, step(conflict, "release").state, step(conflict, "release").gaps], ["merged", "unknown", ["evidence_conflict"]]);
     const undated = deriveDeliveryTrace(input({ releases: [released({ observed_at: "yesterday" })] }));
     assert.deepEqual([undated.state, step(undated, "release").gaps], ["merged", ["evidence_unreadable"]]);
+  });
+
+  it("a time with no timezone is unreadable, on any host", () => {
+    for (const observed_at of ["2026-11-23T12:00:00", "2026-11-23T12:00:00.000", "2026-11-23T12:00"]) {
+      const t = deriveDeliveryTrace(input({ releases: [released({ observed_at })] }));
+      assert.deepEqual([t.state, step(t, "release").state, step(t, "release").gaps], ["merged", "unknown", ["evidence_unreadable"]], observed_at);
+      const o = deriveDeliveryTrace(input({ outcomes: [seen({ observed_at })] }));
+      assert.deepEqual([o.state, step(o, "outcome").state, step(o, "outcome").gaps], ["released", "unknown", ["evidence_unreadable"]], observed_at);
+    }
+    // An explicit offset names the same instant everywhere.
+    const offset = deriveDeliveryTrace(input({ releases: [released({ observed_at: "2026-11-23T13:00:00+01:00" })], report: { issue: 3, url: null, reported_at: "2026-11-23T09:00:00" } }));
+    assert.deepEqual([offset.state, step(offset, "release").at, step(offset, "report").at, offset.elapsed_seconds], ["verified", "2026-11-23T12:00:00.000Z", null, null]);
   });
 
   it("a later failing observation outranks an earlier pass", () => {

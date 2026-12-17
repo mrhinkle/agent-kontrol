@@ -71,6 +71,8 @@ Inputs:
 Rules:
 
 - Review and checks count only at the receipt's head SHA. Release and outcome count only at its merge SHA. Evidence at another revision is listed in the step's `history` and credits nothing.
+- A required check with several runs at the head counts only when every run agrees. The receipt names no attempt and no attempt order, and an older run can finish after a newer one, so runs that disagree leave the check `unknown` and the failures in `history`. Restoring "the rerun passed" needs an attempt id or order in the receipt.
+- A timestamp must name its offset (`Z` or `+hh:mm`). One without an offset is unreadable, because its meaning would depend on the host's timezone.
 - A step is `verified`, `failed`, `reverted`, `missing`, `unknown` or `not_required`. `missing` means no evidence. `unknown` means evidence that cannot be read either way. Neither counts as verified.
 - `last_verified` is the last step of the unbroken verified run that starts at review. `next_missing` is the first step after it. A merged change with no release record has `state: merged`. A release with no observation has `state: released`. Only a full run from review to outcome has `state: verified`.
 - Queue wait, review duration, interventions, elapsed time and cost are separate fields. Each is null when it was not measured. Identical cost rows are counted once.
