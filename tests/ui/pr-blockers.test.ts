@@ -191,6 +191,72 @@ describe("derivePrBlockers (#226)", () => {
     assert.deepEqual(truncated.repos.map((repo) => [repo.coverage, repo.open_prs, repo.error]), [["partial", null, "pr read truncated"], ["partial", null, "pr read truncated"]]);
   });
 
+  it("a review start with no head is unknown, not outdated", () => {
+    const model = derivePrBlockers(input({ prs: [pr(WIDGETS, 7, { review_started: true, review_head_sha: null }), pr(WIDGETS, 8, { review_started: true, review_head_sha: H("c") })] }));
+    const unmeasured = one(model, "acme/widgets#7");
+    assert.deepEqual(unmeasured.review, { state: "unknown", head_sha: null, queued: false, source: null });
+    assert.deepEqual([unmeasured.state, unmeasured.blockers, unmeasured.missing], ["unknown", [], ["review"]]);
+    // Only a known other head is outdated.
+    assert.deepEqual(one(model, "acme/widgets#8").review, { state: "outdated", head_sha: H("c"), queued: false, source: "collector" });
+    assert.deepEqual(one(model, "acme/widgets#8").blockers, ["review_pending"]);
+  });
+
+  it("queue membership stays unknown when the current head is unknown", () => {
+    const rows = [pr(WIDGETS, 7, { head_sha: null }), pr(WIDGETS, 8, { head_sha: null }), pr(WIDGETS, 9, { head_sha: H("b") })];
+    const model = derivePrBlockers(input({ prs: rows, queues: [queue(WIDGETS, [{ number: 7, head_sha: H("a") }, { number: 9, head_sha: H("a") }])] }));
+    assert.equal(model.repos.find((repo) => repo.repo === WIDGETS)!.review_queue, "complete");
+    assert.equal(one(model, "acme/widgets#7").review.queued, null, "the entry's head may be the current one");
+    assert.deepEqual(one(model, "acme/widgets#7").missing, ["head", "checks", "review", "review_queue"]);
+    assert.equal(one(model, "acme/widgets#8").review.queued, false, "a complete queue with no entry for the number");
+    assert.equal(one(model, "acme/widgets#9").review.queued, false, "an entry at a known other head");
+  });
+
+  it("a source's newer verdict at the head replaces its own older one, and never another source's", () => {
+    const v = (value: ReviewVerdictInput["verdict"], observed_at: string | null, source = "review-feed"): ReviewVerdictInput => ({ ...verdict(WIDGETS, 7, H("a"), value), observed_at, source });
+    const state = (verdicts: ReviewVerdictInput[]) => one(derivePrBlockers(input({ prs: [pr(WIDGETS, 7)], verdicts })), "acme/widgets#7").review.state;
+    const asked = v("changes_requested", "2026-11-23T10:00:00.000Z"), approved = v("approved", "2026-11-23T11:00:00.000Z");
+    assert.equal(state([asked, approved]), "approved");
+    assert.equal(state([approved, asked]), "approved");
+    assert.equal(state([v("approved", "2026-11-23T10:00:00.000Z"), v("changes_requested", "2026-11-23T11:00:00.000Z")]), "changes_requested");
+    // The same instant in two spellings is a tie, and a tie is not an approval.
+    assert.equal(state([v("changes_requested", "2026-11-23T11:00:00+00:00"), approved]), "changes_requested");
+    assert.equal(state([v("changes_requested", null), approved]), "changes_requested", "a request with no time cannot be shown to be older");
+    assert.equal(state([asked, v("approved", null)]), "changes_requested", "an approval with no time cannot be shown to be newer");
+    assert.equal(state([asked, v("approved", "2026-11-23T11:00:00.000Z", "second-feed")]), "changes_requested", "another source's approval does not clear the request");
+  });
+
+  it("matches a verdict whose head SHA arrives in upper case", () => {
+    const model = derivePrBlockers(input({ prs: [pr(WIDGETS, 7)], verdicts: [{ ...verdict(WIDGETS, 7, H("A")) }] }));
+    assert.deepEqual(one(model, "acme/widgets#7").review, { state: "approved", head_sha: H("a"), queued: false, source: "review-feed" });
+    const other = derivePrBlockers(input({ prs: [pr(WIDGETS, 7, { review_started: false, review_head_sha: null })], verdicts: [verdict(WIDGETS, 7, H("B"))] }));
+    assert.deepEqual(one(other, "acme/widgets#7").review, { state: "outdated", head_sha: H("b"), queued: false, source: "review-feed" });
+  });
+
+  it("reads the same instant in two spellings as one snapshot", () => {
+    const model = derivePrBlockers(input({ prs: [pr(WIDGETS, 7, { received_at: "2026-11-23T11:55:00+00:00" }), pr(WIDGETS, 8, { received_at: "2026-11-23T11:54:00+00:00" })] }));
+    assert.equal(one(model, "acme/widgets#7").evidence.observed_at, "2026-11-23T11:54:58.000Z");
+    assert.equal(one(model, "acme/widgets#8").evidence.observed_at, null);
+  });
+
+  it("takes the newest of rows that share a repository or a PR number, whatever their order", () => {
+    const older = "2026-11-23T11:40:00.000Z";
+    const sources = [source("Acme/Widgets"), source(WIDGETS, { complete: false, error: "cut short", received_at: older }), source(GADGETS)];
+    const prs = [pr(WIDGETS, 7, { head_sha: H("a"), received_at: older }), pr("Acme/Widgets", 7, { head_sha: H("b") }), pr(WIDGETS, 7, { head_sha: H("c"), received_at: null })];
+    for (const flip of [false, true]) {
+      const model = derivePrBlockers(input({ sources: flip ? [...sources].reverse() : sources, prs: flip ? [...prs].reverse() : prs, verdicts: [verdict(WIDGETS, 7, H("b"))] }));
+      const repo = model.repos.find((entry) => entry.repo === WIDGETS)!;
+      assert.deepEqual([repo.coverage, repo.error, repo.open_prs, repo.received_at], ["complete", null, 1, FRESH], String(flip));
+      const record = one(model, "acme/widgets#7");
+      assert.deepEqual([record.head_sha, record.review.state, record.state], [H("b"), "approved", "no_known_blockers"], String(flip));
+    }
+  });
+
+  it("a measured queue row flagged stale cannot establish absence", () => {
+    const model = derivePrBlockers(input({ prs: [pr(WIDGETS, 99)], queues: [queue(WIDGETS, [], { stale: true })] }));
+    assert.equal(model.repos.find((repo) => repo.repo === WIDGETS)!.review_queue, "stale");
+    assert.deepEqual([one(model, "acme/widgets#99").review.queued, one(model, "acme/widgets#99").missing], [null, ["review_queue"]]);
+  });
+
   it("drops repositories that are not authorized, in every feed", () => {
     const model = derivePrBlockers(input({
       repos: ["Acme/Widgets"],

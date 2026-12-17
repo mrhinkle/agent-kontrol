@@ -1,4 +1,4 @@
-import { prSourceGap, repoKey } from "./sweep-logic";
+import { prChecksAtHead, prConflicting, prSourceGap, repoKey, type PrFacts, type PrSourceFacts } from "./sweep-logic";
 
 /**
  * The PR-blocker read model (#226): one record per observed open PR, derived
@@ -29,29 +29,19 @@ export type PrReviewState = "approved" | "changes_requested" | "started" | "outd
 export type PrChecksState = "success" | "pending" | "failure" | "unknown";
 
 /** The newest snapshot of one repository (a sweep_pr_sources row). */
-export interface PrSourceInput {
+export interface PrSourceInput extends PrSourceFacts {
   repo: string;
   source: string;
-  complete: boolean;
   error: string | null;
   observed_at: string | null;
-  received_at: string;
-  stale_after_minutes: number;
 }
 
 /** One open PR as last written by a complete snapshot (a sweep_prs row with open true). */
-export interface PrRowInput {
+export interface PrRowInput extends Pick<PrFacts, "draft" | "mergeable" | "head_sha" | "checks_state" | "checks_head_sha" | "review_started" | "review_head_sha"> {
   repo: string;
   number: number;
   title: string | null;
   url: string | null;
-  draft: boolean | null;
-  mergeable: string | null;
-  head_sha: string | null;
-  checks_state: string | null;
-  checks_head_sha: string | null;
-  review_started: boolean | null;
-  review_head_sha: string | null;
   received_at: string | null;
 }
 
@@ -136,29 +126,66 @@ export interface PrBlockerModel {
 }
 
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+/** A time as milliseconds, or null. Two spellings of one instant compare equal. */
+const at = (value: string | null): number | null => {
+  const ms = value === null ? NaN : Date.parse(value);
+  return Number.isNaN(ms) ? null : ms;
+};
+/** Newest first. A time that cannot be read sorts last. */
+const newestFirst = (a: string | null, b: string | null) => (at(b) ?? -Infinity) - (at(a) ?? -Infinity);
+
+function grouped<T>(rows: readonly T[], keyOf: (row: T) => string | null): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    if (key === null) continue;
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  return groups;
+}
 
 function queueCoverage(rows: readonly ReviewQueueInput[] | null): ReviewQueueCoverage {
   if (rows === null || rows.length === 0) return "missing";
   const unmeasured = rows.filter((row) => row.ready === null || row.ready_items === null);
-  if (unmeasured.length > 0) return unmeasured.every((row) => row.stale) ? "stale" : "partial";
+  if (unmeasured.some((row) => !row.stale)) return "partial";
+  // A row flagged stale proves nothing about today's queue, measured or not.
+  if (rows.some((row) => row.stale)) return "stale";
   return rows.some((row) => row.ready!.count > row.ready_items!.length) ? "capped" : "complete";
 }
 
-function reviewOf(pr: PrRowInput, source: string | null, verdicts: readonly ReviewVerdictInput[] | null): { review: Omit<PrBlockerRecord["review"], "queued">; pending: boolean; gap: PrEvidenceGap | null } {
+/**
+ * The verdict at `head`, or undefined. The feed carries no reviewer identity,
+ * so a source is the finest reviewer it can name: a source's newest verdict
+ * replaces its own earlier ones, and one source never replaces another. A
+ * request for changes from any source stands. Verdicts of one source that
+ * disagree and cannot be ordered are read as changes requested, never approved.
+ */
+function settledAt(atHead: readonly ReviewVerdictInput[]): ReviewVerdictInput | undefined {
+  const current: ReviewVerdictInput[] = [];
+  for (const rows of grouped(atHead, (v) => v.source).values()) {
+    const newest = at(rows[0].observed_at);
+    const tied = rows.filter((v) => at(v.observed_at) === null || at(v.observed_at) === newest);
+    current.push(tied.find((v) => v.verdict === "changes_requested") ?? tied[0]);
+  }
+  return current.find((v) => v.verdict === "changes_requested") ?? current[0];
+}
+
+/** `mine` is this PR's verdicts, newest first, with lowercased heads. */
+function reviewOf(pr: PrRowInput, source: string | null, mine: readonly ReviewVerdictInput[], feed: boolean): { review: Omit<PrBlockerRecord["review"], "queued">; pending: boolean; gap: PrEvidenceGap | null } {
   const head = pr.head_sha;
-  const mine = (verdicts ?? []).filter((v) => v.number === pr.number)
-    .sort((a, b) => byText(b.observed_at ?? "", a.observed_at ?? "") || byText(a.head_sha, b.head_sha) || byText(a.source, b.source));
-  const atHead = head === null ? [] : mine.filter((v) => v.head_sha === head);
-  const settled = atHead.find((v) => v.verdict === "changes_requested") ?? atHead[0];
+  const settled = head === null ? undefined : settledAt(mine.filter((v) => v.head_sha === head));
   if (settled) return { review: { state: settled.verdict, head_sha: head, source: settled.source }, pending: false, gap: null };
   if (head === null) return { review: { state: "unknown", head_sha: null, source: null }, pending: false, gap: "review" };
   if (pr.review_started === true && pr.review_head_sha === head) {
     // Started here, no verdict here. Without a verdict feed that is unknown, never pending and never approved.
-    return { review: { state: "started", head_sha: head, source }, pending: verdicts !== null, gap: verdicts === null ? "review_verdict" : null };
+    return { review: { state: "started", head_sha: head, source }, pending: feed, gap: feed ? null : "review_verdict" };
   }
   const elsewhere = mine[0];
   if (elsewhere) return { review: { state: "outdated", head_sha: elsewhere.head_sha, source: elsewhere.source }, pending: true, gap: null };
-  if (pr.review_started === true) return { review: { state: "outdated", head_sha: pr.review_head_sha, source }, pending: true, gap: null };
+  // Outdated needs a known other head. A start with no head could be at this one.
+  if (pr.review_started === true && pr.review_head_sha !== null) return { review: { state: "outdated", head_sha: pr.review_head_sha, source }, pending: true, gap: null };
   if (pr.review_started === false) return { review: { state: "none", head_sha: null, source }, pending: true, gap: null };
   return { review: { state: "unknown", head_sha: null, source: null }, pending: false, gap: "review" };
 }
@@ -168,31 +195,44 @@ export function derivePrBlockers(input: PrBlockerInput): PrBlockerModel {
   const allowed = new Map<string, string>();
   for (const repo of input.repos) if (!allowed.has(repoKey(repo))) allowed.set(repoKey(repo), repo);
   const keys = [...allowed.keys()].sort(byText);
-  const sources = new Map(input.sources.map((source) => [repoKey(source.repo), source]));
+  // Each feed is grouped by repository once. Rows that share a key (case variants) are ordered newest first.
+  const sourcesByRepo = grouped(input.sources, (source) => repoKey(source.repo));
+  const prsByRepo = grouped(input.prs, (pr) => repoKey(pr.repo));
+  const queuesByRepo = input.queues === null ? null : grouped(input.queues, (row) => (row.repo === null ? null : repoKey(row.repo)));
+  const verdictsByRepo = input.verdicts === null ? null : grouped(input.verdicts, (v) => repoKey(v.repo));
   const records: PrBlockerRecord[] = [];
   const repos: PrRepoCoverage[] = [];
 
   for (const key of keys) {
-    const source = sources.get(key) ?? null;
+    const source = [...(sourcesByRepo.get(key) ?? [])].sort((a, b) => newestFirst(a.received_at, b.received_at) || byText(a.repo, b.repo))[0] ?? null;
     const gap = prSourceGap(source, nowMs);
     let coverage: PrCoverage = gap === null ? "complete" : gap === "incomplete" ? "partial" : gap;
     if (coverage === "complete" && input.prs_truncated) coverage = "partial";
-    const queueRows = input.queues === null ? null : input.queues.filter((row) => row.repo !== null && repoKey(row.repo) === key);
+    const queueRows = queuesByRepo === null ? null : queuesByRepo.get(key) ?? [];
     const queue = queueCoverage(queueRows);
-    const verdicts = input.verdicts === null ? null : input.verdicts.filter((v) => repoKey(v.repo) === key);
-    const rows = input.prs.filter((pr) => repoKey(pr.repo) === key).sort((a, b) => a.number - b.number);
+    // Stored heads are lowercase hex. A feed may send the same SHA in upper case.
+    const verdictsByNumber = grouped(
+      (verdictsByRepo?.get(key) ?? []).map((v) => ({ ...v, head_sha: v.head_sha.toLowerCase() }))
+        .sort((a, b) => newestFirst(a.observed_at, b.observed_at) || byText(a.head_sha, b.head_sha) || byText(a.source, b.source) || byText(a.verdict, b.verdict)),
+      (v) => String(v.number),
+    );
+    const queuedByNumber = grouped((queueRows ?? []).flatMap((row) => row.ready_items ?? []), (item) => String(item.number));
+    // One record per number: the row received last. A row with no time loses.
+    const rows = [...(prsByRepo.get(key) ?? [])].sort((a, b) => a.number - b.number || newestFirst(a.received_at, b.received_at) || byText(a.head_sha ?? "", b.head_sha ?? ""));
     const seen = new Set<number>();
 
     for (const pr of rows) {
       if (seen.has(pr.number)) continue;
       seen.add(pr.number);
       const head = pr.head_sha;
-      const checksAtHead = head !== null && pr.checks_head_sha === head;
-      const checks: PrChecksState = checksAtHead && (pr.checks_state === "success" || pr.checks_state === "pending" || pr.checks_state === "failure") ? pr.checks_state : "unknown";
-      const conflicts = pr.mergeable === "conflicting" ? "conflicting" : pr.mergeable === "mergeable" ? "clean" : "unknown";
-      const { review, pending, gap: reviewGap } = reviewOf(pr, source?.source ?? null, verdicts);
-      const inQueue = head !== null && (queueRows ?? []).some((row) => (row.ready_items ?? []).some((item) => item.number === pr.number && item.head_sha === head));
-      const queued = inQueue ? true : queue === "complete" ? false : null;
+      const checks: PrChecksState = prChecksAtHead(pr) ?? "unknown";
+      const conflicting = prConflicting(pr);
+      const conflicts = conflicting === null ? "unknown" : conflicting ? "conflicting" : "clean";
+      const { review, pending, gap: reviewGap } = reviewOf(pr, source?.source ?? null, verdictsByNumber.get(String(pr.number)) ?? [], input.verdicts !== null);
+      const listed = queuedByNumber.get(String(pr.number)) ?? [];
+      const inQueue = head !== null && listed.some((item) => item.head_sha.toLowerCase() === head);
+      // With no current head, an entry for this number may or may not be for it.
+      const queued = inQueue ? true : queue !== "complete" || (head === null && listed.length > 0) ? null : false;
 
       const found = new Set<PrBlockerKind>();
       if (pr.draft === true) found.add("draft");
@@ -230,7 +270,7 @@ export function derivePrBlockers(input: PrBlockerInput): PrBlockerModel {
         evidence: {
           source: source?.source ?? null,
           coverage,
-          observed_at: source !== null && pr.received_at !== null && pr.received_at === source.received_at ? source.observed_at : null,
+          observed_at: source !== null && at(pr.received_at) !== null && at(pr.received_at) === at(source.received_at) ? source.observed_at : null,
           received_at: pr.received_at,
         },
       });
