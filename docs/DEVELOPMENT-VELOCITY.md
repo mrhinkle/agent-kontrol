@@ -58,6 +58,25 @@ Compatible series share method, sorted owners, fork/archive policy, cohort, repo
 
 Coverage fingerprints include the sorted repository identities, stream coverage and inventory-complete flag. A coverage change breaks chart lines and suppresses the baseline delta. A single capture is displayed as a single baseline, never a fabricated trend. Daily PR throughput is a separate chart derived from actual dates. Never add overlapping rolling captures to produce weekly totals.
 
+## Delivery trace
+
+`deriveDeliveryTrace` (`src/lib/delivery-trace.ts`) follows one change through six steps: report, review, checks, merge, release, outcome. It is a library function. Nothing stores or serves a trace yet, and the Velocity page and its repository metrics are unchanged.
+
+Inputs:
+
+- One `gibson.delivery.v1` receipt for the PR. It supplies the linked issue, the review, the required checks, the merge and the cost rows. A receipt with a wrong digest, for another repository or PR, or one that contradicts itself is rejected whole.
+- Release records and outcome records, each naming a repository, a full revision, a result and a time. The receipt has no deployment facts, so these come separately.
+- Optionally, the queue wait and review duration for the PR head, a count of operator interventions, and a cost coverage label.
+
+Rules:
+
+- Review and checks count only at the receipt's head SHA. Release and outcome count only at its merge SHA. Evidence at another revision is listed in the step's `history` and credits nothing.
+- A step is `verified`, `failed`, `reverted`, `missing`, `unknown` or `not_required`. `missing` means no evidence. `unknown` means evidence that cannot be read either way. Neither counts as verified.
+- `last_verified` is the last step of the unbroken verified run that starts at review. `next_missing` is the first step after it. A merged change with no release record has `state: merged`. A release with no observation has `state: released`. Only a full run from review to outcome has `state: verified`.
+- Queue wait, review duration, interventions, elapsed time and cost are separate fields. Each is null when it was not measured. Identical cost rows are counted once.
+
+With no receipt, every step from the receipt is `missing` with the gap `no_receipt`, and the trace state is `unknown`.
+
 ## Storage and release
 
 One additive `velocity_benchmarks` table and trend index are included in `supabase/schema.sql` and the dated `20261103_velocity_benchmarks.sql` migration record. No existing rows change. Row-level security is enabled with no anonymous/public policies; the authenticated server uses its existing database access. Missing storage returns 503, and import never reports a successful dropped capture.
