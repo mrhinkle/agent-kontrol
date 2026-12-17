@@ -20,5 +20,6 @@ export async function fetchGibsonTasks(fetcher: typeof fetch = fetch): Promise<T
     cursor = data.next_cursor ?? null;
     if (!cursor) break;
   }
-  return { tasks: tasks.slice(0, GIBSON_TASK_LIMIT), demo };
+  // A cursor left at the limit (or rows cut by it) means there are tasks this view has not seen.
+  return { tasks: tasks.slice(0, GIBSON_TASK_LIMIT), demo, partial: cursor !== null || tasks.length > GIBSON_TASK_LIMIT };
 }

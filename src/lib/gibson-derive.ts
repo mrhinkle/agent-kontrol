@@ -45,6 +45,8 @@ const AGENT_STATUSES: AgentStatus[] = ["active", "waiting", "failed", "done", "o
 export interface TasksPayload {
   demo?: boolean;
   tasks: Task[];
+  /** True when the fetch stopped at its limit with a cursor left (banner must not claim NOMINAL). */
+  partial?: boolean;
 }
 
 export interface ProgressPayload {
@@ -211,15 +213,21 @@ export function layoutDocks(
 export function deriveCounts(
   model: Pick<GibsonSceneModel, "towers" | "orbs" | "streams" | "machines">,
   needsYou: number | null,
+  tasksPartial = false,
 ): GibsonCounts {
   const byStatus: Record<AgentStatus, number> = { active: 0, waiting: 0, failed: 0, done: 0, offline: 0 };
   for (const orb of model.orbs) byStatus[orb.status] += 1;
   let openFloors = 0;
+  let openTasks = 0;
+  let hiddenFloors = 0;
   let failedTasks = 0;
   let reviewTasks = 0;
+  // Health reads every eligible task. The floor limit is a drawing budget only.
   for (const tower of model.towers) {
-    for (const floor of tower.floors) {
-      if (floor.status !== "done") openFloors += 1;
+    for (const floor of tower.floors) if (floor.status !== "done") openFloors += 1;
+    hiddenFloors += tower.hidden.length;
+    for (const floor of [...tower.floors, ...tower.hidden]) {
+      if (floor.status !== "done") openTasks += 1;
       if (floor.status === "failed") failedTasks += 1;
       if (floor.status === "review") reviewTasks += 1;
     }
@@ -229,8 +237,11 @@ export function deriveCounts(
     byStatus,
     towers: model.towers.length,
     openFloors,
+    openTasks,
+    hiddenFloors,
     failedTasks,
     reviewTasks,
+    tasksPartial,
     streams: model.streams.length,
     machines: model.machines.length,
     needsYou,
@@ -242,7 +253,8 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /**
  * The status banner. NOMINAL is only allowed when nothing has failed, no agent
  * is waiting on the operator, and the Progress board has zero "needs you" items. If the
- * progress feed is down we say so rather than claiming NOMINAL.
+ * progress feed is down or the task list is incomplete we say so rather than claiming
+ * NOMINAL. Known failures still come first.
  */
 export function deriveBanner(counts: GibsonCounts): GibsonBanner {
   const items: GibsonBannerItem[] = [];
@@ -251,11 +263,13 @@ export function deriveBanner(counts: GibsonCounts): GibsonBanner {
   if (counts.failedTasks > 0) items.push({ key: "failed-tasks", count: counts.failedTasks, label: plural(counts.failedTasks, "task failed", "tasks failed"), tone: "red" });
   if (counts.byStatus.waiting > 0) items.push({ key: "waiting", count: counts.byStatus.waiting, label: plural(counts.byStatus.waiting, "agent waiting", "agents waiting"), tone: "amber" });
   if (counts.needsYou !== null && counts.needsYou > 0) items.push({ key: "needs-you", count: counts.needsYou, label: plural(counts.needsYou, "needs you", "need you"), tone: "amber" });
+  if (counts.tasksPartial) items.push({ key: "partial-tasks", count: 1, label: "task list incomplete", tone: "amber" });
   if (counts.reviewTasks > 0) items.push({ key: "review", count: counts.reviewTasks, label: `${counts.reviewTasks} in review`, tone: "cyan" });
   if (counts.byStatus.offline > 0) items.push({ key: "offline", count: counts.byStatus.offline, label: `${counts.byStatus.offline} offline`, tone: "gray" });
 
   if (failedAgents > 0 || counts.failedTasks > 0) return { level: "critical", headline: "Failures need attention", items };
   if (counts.byStatus.waiting > 0 || (counts.needsYou ?? 0) > 0) return { level: "attention", headline: "Needs you", items };
+  if (counts.tasksPartial) return { level: "unknown", headline: "No known failures · task list incomplete", items };
   if (counts.needsYou === null) return { level: "unknown", headline: "No failures · progress feed unavailable", items };
   return { level: "nominal", headline: "All systems nominal", items };
 }
@@ -331,21 +345,24 @@ export function aggregate({ fleet, tasks: tasksPayload, progress, now = Date.now
   }
 
   const towers: GibsonTower[] = sorted.map(([label, b], index) => {
-    const done = [...b.done]
-      .sort((x, y) => Date.parse(completedAt(y)) - Date.parse(completedAt(x)) || y.id - x.id)
-      .slice(0, MAX_DONE_FLOORS)
-      .reverse()
-      .map(toFloor);
-    const open = [...b.open]
-      .sort((x, y) => Date.parse(y.created_at) - Date.parse(x.created_at))
+    const doneAll = [...b.done].sort((x, y) => Date.parse(completedAt(y)) - Date.parse(completedAt(x)) || y.id - x.id);
+    const done = doneAll.slice(0, MAX_DONE_FLOORS).reverse().map(toFloor);
+    const openAll = [...b.open].sort((x, y) => Date.parse(y.created_at) - Date.parse(x.created_at));
+    const open = openAll
       .slice(0, MAX_OPEN_FLOORS)
       .sort((x, y) => x.priority - y.priority || Date.parse(x.created_at) - Date.parse(y.created_at))
       .map(toFloor);
+    // Past the drawing budget: kept as data so health and the panel still see it. Failures first.
+    const hidden = [
+      ...openAll.slice(MAX_OPEN_FLOORS).sort((x, y) => Number(y.status === "failed") - Number(x.status === "failed")),
+      ...doneAll.slice(MAX_DONE_FLOORS),
+    ].map(toFloor);
     return {
       id: idByLabel.get(label) ?? slugify(label),
       label,
       ...towerPosition(index),
       floors: [...done, ...open],
+      hidden,
       activeAgents: fleet.agents.filter(
         (a) => normalizeAgentStatus(a.derived_status) === "active" && a.current_session?.project === label,
       ).length,
@@ -439,7 +456,7 @@ export function aggregate({ fleet, tasks: tasksPayload, progress, now = Date.now
   }
 
   const partial = { towers, orbs, streams, machines };
-  const counts = deriveCounts(partial, progress ? progress.alerts.length : null);
+  const counts = deriveCounts(partial, progress ? progress.alerts.length : null, Boolean(tasksPayload.partial));
   return {
     demo: Boolean(fleet.demo || tasksPayload.demo),
     ...partial,
