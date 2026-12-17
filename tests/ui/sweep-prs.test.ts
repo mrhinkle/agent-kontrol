@@ -36,18 +36,21 @@ const WATCHED: Row[] = [
   { repo: "acme/hidden", label: "Hidden", short: "h", color: "#333333", blocked_label: null, position: 2, hidden: true },
   { repo: "acme/gone", label: "Gone", short: "g", color: "#444444", blocked_label: null, position: 3, gone: true },
 ];
+/** jsonb as Postgres returns it: a timestamptz is text with an offset and microseconds, never a Date. */
+const jsonb = (rows: Row[]): Row[] => rows.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, value instanceof Date ? value.toISOString().replace("Z", "000+00:00") : value])));
 
 let queries: { text: string; values: unknown[] }[] = [];
-function mockDb(prs: Row[], queueError = false): void {
+function mockDb(prs: Row[], queueError = false, watched: Row[] = WATCHED, owners: Row[] = []): void {
   queries = [];
   const tag: SqlTag = async (strings: TemplateStringsArray, ...values: unknown[]) => {
     const text = strings.join("?");
     queries.push({ text, values });
     if (text.includes("clock_timestamp()")) return [{ now: "2026-11-23T12:00:00.000000Z" }];
-    if (text.includes("from watched_repos")) return WATCHED;
-    if (text.includes("from watched_owners")) return [];
-    if (text.includes("from sweep_pr_sources")) return [{ repo: WIDGETS, source: "collector", complete: true, error: null, observed_at: new Date("2026-11-23T11:54:58Z"), received_at: AT, stale_after_minutes: 30 }];
-    if (text.includes("from sweep_prs")) return prs;
+    if (text.includes("from watched_repos")) return watched;
+    if (text.includes("from watched_owners")) return owners;
+    if (text.includes("from sweep_pr_sources") && text.includes("from sweep_prs")) {
+      return [{ sources: jsonb([{ repo: WIDGETS, source: "collector", complete: true, error: null, observed_at: new Date("2026-11-23T11:54:58Z"), received_at: AT, stale_after_minutes: 30 }]), prs: jsonb(prs) }];
+    }
     if (text.includes("from sweep_queues q")) {
       if (queueError) throw new Error("relation sweep_queues is unavailable");
       return [{ queue: "reviews:acme/widgets", repo: WIDGETS, complete: true, error: null, observed_at: AT, received_at: AT, stale_after_minutes: 30,
@@ -95,16 +98,54 @@ describe("GET /api/sweep/prs (#226)", () => {
       ["acme/widgets#9", "blocked", ["conflict"], false, "2026-11-23T11:54:58.000Z"],
     ]);
     assert.equal(JSON.stringify(res.body).includes("hidden"), false, "a row the query should not have returned is still dropped");
-    for (const name of ["from sweep_pr_sources", "from sweep_prs"]) {
-      const query = queries.find((q) => q.text.includes(name))!;
-      assert.match(query.text, /repo_key = any\(\?::text\[\]\)/, name);
-      assert.deepEqual(query.values[0], ["acme/widgets", "acme/quiet"], "hidden and gone repositories are never asked for");
-    }
+    // Sources and PR rows come from one statement, so one committed state: two statements could straddle a snapshot write.
+    const reads = queries.filter((q) => /from sweep_pr_sources|from sweep_prs\b/.test(q.text));
+    assert.equal(reads.length, 1, "one statement reads the source rows and the PR rows");
+    assert.equal(reads[0].text.match(/repo_key = any\(\?::text\[\]\)/g)?.length, 2);
+    assert.doesNotMatch(queries.map((q) => q.text).join("\n"), /\bbegin\b/i, "no multi-statement transaction stands in for it");
+    const lists = reads[0].values.filter(Array.isArray);
+    assert.deepEqual(lists, [["acme/widgets", "acme/quiet"], ["acme/widgets", "acme/quiet"]], "hidden and gone repositories are never asked for");
     for (const q of queries) assert.doesNotMatch(q.text, /\b(insert|update|delete)\b|sweep_observations|gh_events|payload/i);
     const count = queries.length;
     mockDb(Array.from({ length: 40 }, (_, i) => dbPr(WIDGETS, i + 1)));
     assert.equal((await call()).body.prs.length, 40);
     assert.equal(queries.length, count, "the query count does not grow with the PR count");
+  });
+
+  it("scopes repositories like the progress board: owner-excluded unless pinned", async () => {
+    const watched: Row[] = [
+      ...WATCHED,
+      { repo: "acme/fork", label: "Fork", short: "f", color: "#555555", blocked_label: null, position: 4, is_fork: true },
+      { repo: "acme/archived", label: "Archived", short: "a", color: "#666666", blocked_label: null, position: 5, is_archived: true },
+      { repo: "acme/pinned-fork", label: "Pinned", short: "p", color: "#777777", blocked_label: null, position: 6, is_fork: true, pinned: true },
+    ];
+    mockDb([dbPr(WIDGETS, 7), dbPr("acme/fork", 3)], false, watched, [{ owner: "acme", activity_days: 30, include_forks: false, include_archived: false }]);
+    const res = await call();
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body.repos.map((repo: Record<string, unknown>) => repo.repo), ["acme/pinned-fork", "acme/quiet", "Acme/Widgets"]);
+    assert.deepEqual(res.body.prs.map((record: Record<string, unknown>) => record.key), ["acme/widgets#7"]);
+    const read = queries.find((q) => q.text.includes("from sweep_prs"))!;
+    assert.deepEqual(read.values.find(Array.isArray), ["acme/widgets", "acme/quiet", "acme/pinned-fork"]);
+    // With the owner including forks and archives, the same rows are all in scope.
+    mockDb([], false, watched, [{ owner: "acme", activity_days: 30, include_forks: true, include_archived: true }]);
+    assert.equal((await call()).body.repos.length, 5);
+  });
+
+  it("a snapshot read that is not a row list fails the request, never an empty model", async () => {
+    mockDb([dbPr(WIDGETS, 7)]);
+    const inner = queries;
+    setSqlForTests(async (strings: TemplateStringsArray) => {
+      const text = strings.join("?");
+      inner.push({ text, values: [] });
+      if (text.includes("clock_timestamp()")) return [{ now: "2026-11-23T12:00:00.000000Z" }];
+      if (text.includes("from watched_repos")) return WATCHED;
+      if (text.includes("from watched_owners")) return [];
+      if (text.includes("from sweep_prs")) return [];
+      throw new Error("not reached");
+    });
+    const res = await call();
+    assert.equal(res.status, 500);
+    assert.equal("prs" in res.body, false);
   });
 
   it("keeps PR state when the queue read fails, and marks a truncated read partial", async () => {

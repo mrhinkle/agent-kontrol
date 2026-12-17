@@ -140,9 +140,11 @@ interface TxClient {
 /**
  * Runs `fn` in one database transaction. The test override sees `begin`,
  * the statements, then `commit` or `rollback`. Postgres uses one pooled
- * client so the lock and the following statements share a snapshot sequence.
- * Neon uses a websocket client for the same reason: the HTTP driver cannot
- * hold an interactive transaction.
+ * client so the lock and the following statements run in order on one
+ * session. Neon uses a websocket client for the same reason: the HTTP driver
+ * cannot hold an interactive transaction. The transaction is READ COMMITTED:
+ * each statement takes its own snapshot, so two reads here can see two
+ * committed states. Reads that must agree belong in one statement.
  */
 export async function withTransaction<T>(fn: (tx: SqlTag) => Promise<T>): Promise<T> {
   if (sqlOverride) return runTaggedTransaction(sqlOverride, fn);

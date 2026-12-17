@@ -19,6 +19,7 @@ import { testProviderCosts } from "./pg-provider-costs-tests";
 import { testUsageHiddenCards } from "./pg-usage-hidden-cards-tests";
 import { testVelocityStore } from "./pg-velocity-tests";
 import { testProgressActivity } from "./pg-progress-activity-tests";
+import { testPrBlockersRead } from "./pg-pr-blockers-tests";
 import { testProgressCollectLock } from "./pg-progress-collect-tests";
 import { EVENT_FIXTURES, PING_PAYLOAD } from "../tests/ui/gh-event-fixtures";
 import { IdempotencyConflict, setIdempotencyClockForTests } from "../src/lib/idempotency";
@@ -410,6 +411,7 @@ async function main() {
   await testSweeper(tag, applyCanonicalSchema);
   await testVelocityStore();
   await testProgressActivity();
+  await testPrBlockersRead();
   await testProgressCollectLock();
   await testProviderCosts();
   await testUsageHiddenCards();

@@ -481,7 +481,7 @@ export function openApiDocument(): Json {
           properties: {
             generated_at: { type: "string", format: "date-time", description: "The database instant freshness was judged at." },
             verdict_feed: { type: "string", enum: ["present", "missing"], description: "missing: no review verdict is stored, so no record reports approved or changes_requested." },
-            repos: { type: "array", items: ref("PrBlockerRepoCoverage"), description: "One per watched repository that is not hidden or gone, by lowercased name." },
+            repos: { type: "array", items: ref("PrBlockerRepoCoverage"), description: "One per board-eligible repository (not gone, hidden, or owner-excluded unless pinned), by lowercased name." },
             prs: { type: "array", items: ref("PrBlockerRecord"), description: "By lowercased repository, then number." },
           },
         },
@@ -2850,7 +2850,7 @@ export function openApiDocument(): Json {
           tags: ["sweep"],
           summary: "Read-only PR-blocker read model: one record per observed open PR, with each repository's coverage.",
           description:
-            "Never writes and never calls GitHub. Same access as GET /api/sweep: the dashboard session, MC_TOKEN, or an agent credential with progress:read. Derived at one database instant from the stored PR snapshot (sweep_prs, sweep_pr_sources) and the pr_review queue projection, joined on repository, PR number and full head SHA, for the watched repositories that are not hidden or gone. One call returns every PR in a fixed number of queries. Evidence at another head never clears the current one, and a queue entry never establishes approval. sweep_observations and gh_events are never read.",
+            "Never writes and never calls GitHub. Same access as GET /api/sweep: the dashboard session, MC_TOKEN, or an agent credential with progress:read. Derived at one database instant from the stored PR snapshot (sweep_prs, sweep_pr_sources) and the pr_review queue projection, joined on repository, PR number and full head SHA, for the board-eligible repositories (not gone, hidden, or owner-excluded unless pinned). The snapshot's source rows and PR rows are read in one statement. One call returns every PR in a fixed number of queries. Evidence at another head never clears the current one, and a queue entry never establishes approval. sweep_observations and gh_events are never read.",
           security: cookieOrBearer,
           responses: {
             "200": jsonResponse("The model.", ref("PrBlockerModel")),

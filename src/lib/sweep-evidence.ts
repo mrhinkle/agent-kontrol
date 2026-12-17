@@ -696,15 +696,9 @@ function prevFresh(receivedAt: unknown, staleMinutes: unknown, nowIso: string): 
   return at !== null && now !== null && Number.isFinite(minutes) && at >= now - minutes * 60_000;
 }
 
-function iso(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
-  const date = value instanceof Date ? value : new Date(String(value));
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
-}
-
 /** True when a same-transition observation at the stored observed_at carries a field that differs from what is stored. */
 function conflictsWithStored(obs: SchedulerObservation, row: Row): boolean {
-  const sameInstant = (a: string | null, b: unknown) => a === null || ms(a) === ms(iso(b));
+  const sameInstant = (a: string | null, b: unknown) => a === null || ms(a) === ms(utcIso(b));
   return !sameInstant(obs.paused_at, row.paused_at)
     || !sameInstant(obs.until, row.until)
     || (obs.paused_reason !== null && obs.paused_reason !== row.paused_reason)
@@ -748,7 +742,7 @@ export async function writeSchedulerObservation(obs: SchedulerObservation, prove
       if (current.state !== obs.state) {
         throw new SweepEvidenceConflict(`transition ${obs.transition} is already recorded as ${String(current.state)}. A state change needs a higher transition.`);
       }
-      const stored = ms(iso(current.observed_at));
+      const stored = ms(utcIso(current.observed_at));
       const incoming = ms(obs.observed_at)!;
       if (stored === null || incoming > stored) outcome = "refreshed";
       else if (incoming < stored) outcome = "older";
@@ -996,7 +990,8 @@ export interface PrReviewQueueRow {
   ready_items: QueueRowItem[] | null;
 }
 
-function utcIso(value: unknown): string | null {
+/** A stored timestamp (a Date, or text with an offset) as a UTC ISO string, or null. The one normalizer for sweep reads. */
+export function utcIso(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   const date = value instanceof Date ? value : new Date(String(value));
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
