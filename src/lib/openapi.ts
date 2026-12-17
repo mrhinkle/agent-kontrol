@@ -23,6 +23,7 @@ import { WATCH_STATUSES } from "./watch";
 import { WATCH_SOURCES } from "./watch-sources";
 import { GH_ACCEPTED_EVENTS, GH_WEBHOOK_BODY_MAX_BYTES } from "./gh-events";
 import { CONSUMER_ID, STREAM_FRAME_MAX, STREAM_HEARTBEAT_MS, STREAM_LIFETIME_MS } from "./events-stream";
+import { PR_BLOCKER_KINDS, PR_EVIDENCE_GAPS } from "./pr-blockers";
 import { CITATION_MAX, PRINCIPAL_KINDS, PRS_MAX, QUEUE_CLASSIFICATIONS, REASON_MAX, REFS_MAX, SWEEP_OBSERVATION_KINDS } from "./sweep-evidence";
 import { DEFAULT_SILENCE_HOURS, DEFAULT_STALE_MINUTES, RETENTION_DAYS, SWEEP_CONDITIONS } from "./sweep-logic";
 
@@ -468,6 +469,83 @@ export function openApiDocument(): Json {
                   head_sha: { type: "string", description: "Copied from the persisted observation, never derived from the PR number." },
                   green_since: { type: ["string", "null"], format: "date-time", description: "From the open sweep_prs row whose repo, number, and stored head match this item; otherwise null." },
                 },
+              },
+            },
+          },
+        },
+        PrBlockerModel: {
+          type: "object",
+          additionalProperties: false,
+          required: ["generated_at", "verdict_feed", "repos", "prs"],
+          description: "The PR-blocker read model (#226). It reports blockers and missing evidence; it makes no merge decision.",
+          properties: {
+            generated_at: { type: "string", format: "date-time", description: "The database instant freshness was judged at." },
+            verdict_feed: { type: "string", enum: ["present", "missing"], description: "missing: no review verdict is stored, so no record reports approved or changes_requested." },
+            repos: { type: "array", items: ref("PrBlockerRepoCoverage"), description: "One per watched repository that is not hidden or gone, by lowercased name." },
+            prs: { type: "array", items: ref("PrBlockerRecord"), description: "By lowercased repository, then number." },
+          },
+        },
+        PrBlockerRepoCoverage: {
+          type: "object",
+          additionalProperties: false,
+          required: ["repo", "coverage", "source", "observed_at", "received_at", "error", "open_prs", "known_prs", "review_queue"],
+          properties: {
+            repo: { type: "string" },
+            coverage: { type: "string", enum: ["complete", "stale", "partial", "missing"], description: "complete: the newest snapshot is whole and fresh. stale: whole, past stale_after_minutes. partial: the newest collection failed or the read was truncated. missing: no snapshot was ever stored." },
+            source: { type: ["string", "null"] },
+            observed_at: { type: ["string", "null"], format: "date-time" },
+            received_at: { type: ["string", "null"], format: "date-time" },
+            error: { type: ["string", "null"], maxLength: 300 },
+            open_prs: { type: ["integer", "null"], minimum: 0, description: "The proven open count. null unless coverage is complete; 0 is an empty repository." },
+            known_prs: { type: "integer", minimum: 0, description: "Records listed, possibly from an older snapshot." },
+            review_queue: { type: "string", enum: ["complete", "capped", "stale", "partial", "missing"], description: "capped: the ready list holds fewer PRs than its count, so a PR outside it is not proven absent." },
+          },
+        },
+        PrBlockerRecord: {
+          type: "object",
+          additionalProperties: false,
+          required: ["key", "repo", "number", "title", "url", "head_sha", "draft", "checks", "conflicts", "review", "state", "blockers", "missing", "evidence"],
+          properties: {
+            key: { type: "string", description: "<owner/name, lowercased>#<number>." },
+            repo: { type: "string" },
+            number: { type: "integer", minimum: 1 },
+            title: { type: ["string", "null"] },
+            url: { type: ["string", "null"] },
+            head_sha: { type: ["string", "null"] },
+            draft: { type: ["boolean", "null"] },
+            checks: {
+              type: "object",
+              additionalProperties: false,
+              required: ["state", "head_sha"],
+              properties: {
+                state: { type: "string", enum: ["success", "pending", "failure", "unknown"], description: "At the current head. A rollup taken at another head is unknown." },
+                head_sha: { type: ["string", "null"], description: "The head the stored rollup was taken at." },
+              },
+            },
+            conflicts: { type: "string", enum: ["conflicting", "clean", "unknown"] },
+            review: {
+              type: "object",
+              additionalProperties: false,
+              required: ["state", "head_sha", "queued", "source"],
+              properties: {
+                state: { type: "string", enum: ["approved", "changes_requested", "started", "outdated", "none", "unknown"], description: "started is a review start at the current head, not a verdict. outdated: the only review evidence is on another head." },
+                head_sha: { type: ["string", "null"], description: "The head the review evidence is on." },
+                queued: { type: ["boolean", "null"], description: "In a pr_review ready list at the current head. null when absence is not proven. Never evidence of approval." },
+                source: { type: ["string", "null"] },
+              },
+            },
+            state: { type: "string", enum: ["blocked", "no_known_blockers", "unknown"], description: "unknown when coverage is not complete, or when nothing blocks and evidence is missing." },
+            blockers: { type: "array", items: { type: "string", enum: [...PR_BLOCKER_KINDS] }, description: "Every blocker at once. Last known when coverage is stale or partial." },
+            missing: { type: "array", items: { type: "string", enum: [...PR_EVIDENCE_GAPS] }, description: "Evidence that was not measured. Never read as no blocker." },
+            evidence: {
+              type: "object",
+              additionalProperties: false,
+              required: ["source", "coverage", "observed_at", "received_at"],
+              properties: {
+                source: { type: ["string", "null"] },
+                coverage: { type: "string", enum: ["complete", "stale", "partial", "missing"] },
+                observed_at: { type: ["string", "null"], format: "date-time", description: "null when the repository's newest snapshot did not write this row." },
+                received_at: { type: ["string", "null"], format: "date-time", description: "Database receipt time of the snapshot that wrote this row." },
               },
             },
           },
@@ -2759,6 +2837,23 @@ export function openApiDocument(): Json {
               properties: { queues: { type: "array", items: ref("SweepPrReviewQueueRow") } },
             }),
             "400": jsonResponse("validation_failed: classification must be pr_review.", ref("Error")),
+            "401": jsonResponse("The credential is missing or not valid.", ref("Error")),
+            "403": jsonResponse("An agent credential does not have progress:read.", ref("Error")),
+            "500": jsonResponse("The read failed. internal_error, without the exception text.", ref("Error")),
+            "503": jsonResponse("setup_required: no database. Never an empty list.", ref("Error")),
+          },
+        }),
+      },
+      "/api/sweep/prs": {
+        get: operation({
+          operationId: "getSweepPrBlockers",
+          tags: ["sweep"],
+          summary: "Read-only PR-blocker read model: one record per observed open PR, with each repository's coverage.",
+          description:
+            "Never writes and never calls GitHub. Same access as GET /api/sweep: the dashboard session, MC_TOKEN, or an agent credential with progress:read. Derived at one database instant from the stored PR snapshot (sweep_prs, sweep_pr_sources) and the pr_review queue projection, joined on repository, PR number and full head SHA, for the watched repositories that are not hidden or gone. One call returns every PR in a fixed number of queries. Evidence at another head never clears the current one, and a queue entry never establishes approval. sweep_observations and gh_events are never read.",
+          security: cookieOrBearer,
+          responses: {
+            "200": jsonResponse("The model.", ref("PrBlockerModel")),
             "401": jsonResponse("The credential is missing or not valid.", ref("Error")),
             "403": jsonResponse("An agent credential does not have progress:read.", ref("Error")),
             "500": jsonResponse("The read failed. internal_error, without the exception text.", ref("Error")),
