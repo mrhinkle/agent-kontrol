@@ -224,3 +224,75 @@ describe("labels and docks never collide", () => {
     assert.deepEqual(m.machines.map((x) => [x.machine, x.count]), [["mbp", 3], ["mini", 5], ["unassigned", 1]]);
   });
 });
+
+// #224: health is computed from every eligible task, not from the floors that fit the drawing budget.
+describe("health is computed before the floor limit", () => {
+  const empty = fleet([]);
+  // Task 1 is the oldest and failed one minute ago; the rest are newer and queued.
+  const queue = (n: number, oldest: Partial<Task> = { status: "failed", updated_at: ago(1) }): Task[] =>
+    Array.from({ length: n }, (_, i) =>
+      task(i + 1, "p", "queued", { created_at: ago(1000 - i), ...(i === 0 ? oldest : {}) }));
+  const run = (tasks: Task[], extra: { partial?: boolean; progress?: { alerts: unknown[] } | null } = {}) =>
+    aggregate({ fleet: empty, tasks: { tasks, partial: extra.partial }, progress: extra.progress === undefined ? { alerts: [] } : extra.progress, now: NOW });
+
+  it("24 tasks: the failure is drawn and nothing is hidden", () => {
+    const m = run(queue(24));
+    assert.equal(m.counts.openFloors, 24);
+    assert.equal(m.counts.openTasks, 24);
+    assert.equal(m.counts.hiddenFloors, 0);
+    assert.equal(m.counts.failedTasks, 1);
+    assert.equal(m.banner.level, "critical");
+    assert.deepEqual(m.towers[0].hidden, []);
+  });
+
+  it("25 tasks: the failure pushed past the floor limit still makes the banner critical", () => {
+    const m = run(queue(25));
+    assert.equal(m.towers[0].floors.length, 24);
+    assert.ok(m.towers[0].floors.every((f) => f.status === "queued"));
+    assert.equal(m.counts.openFloors, 24);
+    assert.equal(m.counts.openTasks, 25);
+    assert.equal(m.counts.hiddenFloors, 1);
+    assert.equal(m.counts.failedTasks, 1);
+    assert.equal(m.banner.level, "critical");
+    assert.doesNotMatch(m.banner.headline, /nominal/i);
+    assert.ok(m.banner.items.some((i) => i.key === "failed-tasks" && i.count === 1));
+    // The omitted task stays inspectable as data, never as geometry.
+    assert.deepEqual(m.towers[0].hidden.map((f) => [f.taskId, f.status]), [[1, "failed"]]);
+  });
+
+  it("a failure beyond the 24h window is not counted, drawn or hidden", () => {
+    const m = run(queue(25, { status: "failed", updated_at: ago(60 * 24 + 1) }));
+    assert.equal(m.counts.failedTasks, 0);
+    assert.equal(m.counts.openTasks, 24);
+    assert.equal(m.counts.hiddenFloors, 0);
+    assert.equal(m.banner.level, "nominal");
+  });
+
+  it("hidden review and done tasks are counted and disclosed without being drawn", () => {
+    const done = Array.from({ length: 25 }, (_, i) => task(100 + i, "p", "done", { completed_at: ago(i + 1) }));
+    const m = run([...queue(25, { status: "review" }), ...done]);
+    assert.equal(m.counts.reviewTasks, 1);
+    assert.equal(m.towers[0].floors.length, 48);
+    assert.equal(m.counts.hiddenFloors, 2);
+    assert.deepEqual(m.towers[0].hidden.map((f) => f.status).sort(), ["done", "review"]);
+  });
+
+  it("partial task coverage is never nominal, and known failures keep priority", () => {
+    const clean = run(queue(24, {}), { partial: true });
+    assert.equal(clean.counts.tasksPartial, true);
+    assert.equal(clean.banner.level, "unknown");
+    assert.doesNotMatch(clean.banner.headline, /nominal/i);
+    assert.ok(clean.banner.items.some((i) => i.key === "partial-tasks"));
+    const failed = run(queue(25), { partial: true });
+    assert.equal(failed.banner.level, "critical");
+    assert.deepEqual(failed.banner.items.map((i) => i.key), ["failed-tasks", "partial-tasks"]);
+    assert.equal(run(queue(24, {})).banner.level, "nominal");
+  });
+
+  it("an unavailable progress feed does not hide a failure beyond the floor limit", () => {
+    assert.equal(run(queue(25), { progress: null }).banner.level, "critical");
+    const quiet = run(queue(25, {}), { progress: null });
+    assert.equal(quiet.banner.level, "unknown");
+    assert.equal(quiet.counts.needsYou, null);
+  });
+});
