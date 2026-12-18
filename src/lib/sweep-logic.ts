@@ -300,6 +300,17 @@ export function prSourceGap(source: PrSourceFacts | null, nowMs: number): "missi
   return null;
 }
 
+/** The stored check rollup read at the PR's current head. null when it was taken at another head or is not a known state. */
+export function prChecksAtHead(pr: Pick<PrFacts, "head_sha" | "checks_head_sha" | "checks_state">): "success" | "pending" | "failure" | null {
+  if (pr.head_sha === null || pr.checks_head_sha !== pr.head_sha) return null;
+  return pr.checks_state === "success" || pr.checks_state === "pending" || pr.checks_state === "failure" ? pr.checks_state : null;
+}
+
+/** true: conflicting. false: mergeable. null: not known. */
+export function prConflicting(pr: Pick<PrFacts, "mergeable">): Tri {
+  return pr.mergeable === "conflicting" ? true : pr.mergeable === "mergeable" ? false : null;
+}
+
 export function evaluatePr(pr: PrFacts | null, source: PrSourceFacts | null, nowMs: number, stuckHours: number): PrEvaluation {
   const none = { age: null, conflicting: null, green_unreviewed: null, draft: null } as PrEvaluation["terms"];
   if (prSourceGap(source, nowMs) !== null) {
@@ -309,11 +320,9 @@ export function evaluatePr(pr: PrFacts | null, source: PrSourceFacts | null, now
   if (!pr.open) return { verdict: "clear", reasons: ["closed"], terms: none };
   const opened = ms(pr.opened_at);
   const age: Tri = opened === null ? null : nowMs - opened > stuckHours * HOUR_MS;
-  const conflicting: Tri = pr.mergeable === "conflicting" ? true : pr.mergeable === "mergeable" ? false : null;
-  const atHead = pr.head_sha !== null && pr.checks_head_sha === pr.head_sha;
-  let green: Tri = null;
-  if (atHead && pr.checks_state === "success") green = true;
-  else if (atHead && (pr.checks_state === "pending" || pr.checks_state === "failure")) green = false;
+  const conflicting = prConflicting(pr);
+  const checks = prChecksAtHead(pr);
+  const green: Tri = checks === null ? null : checks === "success";
   const greenSince = ms(pr.green_since);
   const greenLong: Tri = green === true ? greenSince !== null && nowMs - greenSince >= GREEN_WAIT_MINUTES * MINUTE_MS : green;
   let reviewStarted: Tri = null;
