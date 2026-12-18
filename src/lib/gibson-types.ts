@@ -104,13 +104,23 @@ export interface GibsonAgentOrb {
   dockZ: number;
 }
 
-/** A cross-vendor review handoff: pulse from the tower to a reviewer agent of that platform. */
+/** A confirmed review handoff: the agent itself reported that it is reviewing this task. */
 export interface GibsonStream {
   id: string;
   fromTowerId: string;
   toPlatform: GibsonPlatform;
   toAgentId: string;
   taskId: number;
+  /** False when the confirmed reviewer is not active now: the assignment stands, drawn without motion. */
+  engaged: boolean;
+}
+
+/** A task in review that asks for a reviewer platform and has no confirmed reviewer. Never an edge. */
+export interface GibsonReviewDemand {
+  taskId: number;
+  title: string;
+  towerId: string;
+  platform: GibsonPlatform;
 }
 
 /** Machine label drawn on the floor outside its group of docks. */
@@ -161,6 +171,10 @@ export interface GibsonCounts {
   /** True when the task feed had more rows than the Gibson loads. */
   tasksPartial: boolean;
   streams: number;
+  /** Reviews waiting for a reviewer: no agent of the requested platform reported taking them. */
+  reviewDemand: number;
+  /** Reviews whose reviewer cannot be told from the fleet events on hand. */
+  reviewUnknown: number;
   machines: number;
   /** Progress board alerts ("Needs you"); null when the progress feed is unavailable. */
   needsYou: number | null;
@@ -171,6 +185,10 @@ export interface GibsonSceneModel {
   towers: GibsonTower[];
   orbs: GibsonAgentOrb[];
   streams: GibsonStream[];
+  /** Reviews waiting for a reviewer, counted apart from streams. */
+  reviewDemand: GibsonReviewDemand[];
+  /** Reviews whose reviewer cannot be told: fleet events do not reach back to the task's claim. */
+  reviewUnknown: GibsonReviewDemand[];
   machines: GibsonMachineLabel[];
   /** Radius of the agent dock ring; the camera fits to this. */
   ringRadius: number;

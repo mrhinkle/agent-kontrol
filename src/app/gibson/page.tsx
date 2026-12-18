@@ -186,6 +186,8 @@ export default function GibsonPage() {
               <strong className="text-gray-200">{c.towers}</strong> towers · <strong className="text-gray-200">{c.openTasks}</strong> open tasks
               {c.hiddenFloors > 0 && <> · {c.hiddenFloors} not drawn</>}
               {c.reviewTasks > 0 && <> · <span className="text-accent-core">{c.reviewTasks} in review</span></>}
+              {c.reviewDemand > 0 && <> · {c.reviewDemand} waiting for a reviewer</>}
+              {c.reviewUnknown > 0 && <> · {c.reviewUnknown} reviewer unknown</>}
               {c.byStatus.offline > 0 && <> · {c.byStatus.offline} offline</>}
             </p>
           ) : (
@@ -331,6 +333,7 @@ export default function GibsonPage() {
                   setStatusFilter([]);
                   setPlatformFilter([]);
                 }}
+                onSelectTask={selectTower}
               />
             )}
           </div>
