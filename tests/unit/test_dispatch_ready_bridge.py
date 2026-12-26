@@ -1291,7 +1291,8 @@ class IssueContentTests(BridgeTest):
             "Task: Write the spec\n\n"
             "Instructions:\nDo the small thing.\n\n"
             "Work autonomously — do not wait for human input. When done, print a summary block:\n"
-            "RESULT: <3-6 lines: what you did, what changed, anything left>",
+            "RESULT: DONE or BLOCKED, then <3-6 lines: what you did, what changed, anything left>\n"
+            "Say BLOCKED if you could not complete the task, for example because a permission was refused.",
         )
         review = mc_dispatcher.build_review_prompt(task, "done")
         self.assertIn("Task: Write the spec\nDo the small thing.", review)

@@ -10,6 +10,8 @@ from datetime import datetime
 
 MAX_COUNT = 1_000_000_000
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\Z")
+SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
+TOOL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 RESUME_FLAGS = {
     "claude-code": {"--resume", "--continue", "-r", "-c"},
     "grok": {"--resume", "--continue", "-r", "-c"},
@@ -26,6 +28,9 @@ class ParsedRun:
     usage_complete: bool = False
     protocol_ok: bool = False
     reported_error: bool = False
+    session_id: str | None = None
+    # One tool name per refused call (Claude only). Tool inputs are never kept.
+    denied_tools: tuple[str, ...] = ()
 
 
 def count(value: object) -> int | None:
@@ -130,6 +135,15 @@ def parse_cli_output(platform: str, stdout: str) -> ParsedRun:
                 result.protocol_ok = payload.get("type") == "result"
                 result.reported_error = payload.get("is_error") is True
                 text = payload.get("result")
+                sid = payload.get("session_id")
+                if isinstance(sid, str) and SESSION_ID.fullmatch(sid):
+                    result.session_id = sid
+                denials = payload.get("permission_denials")
+                if isinstance(denials, list):
+                    names = (d.get("tool_name") if isinstance(d, dict) else None for d in denials)
+                    result.denied_tools = tuple(
+                        n if isinstance(n, str) and TOOL_NAME.fullmatch(n) else "unknown" for n in names
+                    )
             elif platform == "grok":
                 result.reported_error = payload.get("type") == "error"
                 result.protocol_ok = isinstance(payload.get("text"), str) or result.reported_error

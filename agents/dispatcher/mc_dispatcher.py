@@ -224,7 +224,8 @@ def build_prompt(task: dict, pointers: bool = False) -> str:
         )
     lines.append(
         "Work autonomously — do not wait for human input. When done, print a summary block:\n"
-        "RESULT: <3-6 lines: what you did, what changed, anything left>"
+        "RESULT: DONE or BLOCKED, then <3-6 lines: what you did, what changed, anything left>\n"
+        "Say BLOCKED if you could not complete the task, for example because a permission was refused."
     )
     return "\n\n".join(lines)
 
@@ -613,6 +614,54 @@ def _run_contained_lane(cmd: list[str], cwd: Path, timeout: float, *, env: dict[
         )
 
 
+class CliRun(tuple):
+    """run_cli's (ok, output_text, cost_usd), plus what else the CLI envelope reported."""
+
+    def __new__(cls, ok: bool, output: str, cost: float | None,
+                session_id: str | None = None, denied_tools: tuple[str, ...] = ()) -> "CliRun":
+        self = super().__new__(cls, (ok, output, cost))
+        self.session_id = session_id
+        self.denied_tools = denied_tools
+        return self
+
+
+# A worker's own status: the word after a line-leading RESULT: marker, Markdown decoration allowed.
+_RESULT_STATUS_RE = re.compile(r"^[ \t>#*_`-]*RESULT[*_`]*:[\s*_`]*([A-Za-z]+(?:-[A-Za-z]+)*)([^\n]*)", re.MULTILINE)
+
+
+def _outside_fences(text: str) -> str:
+    """text without its Markdown code fences and what they hold."""
+    kept, fence = [], None
+    for line in text.splitlines():
+        f = FENCE_RE.fullmatch(line.rstrip())
+        if fence is None:
+            if f and not (f.group(1)[0] == "`" and "`" in f.group(2)):
+                fence = f.group(1)
+            else:
+                kept.append(line)
+        elif f and f.group(1).startswith(fence) and not f.group(2).strip():
+            fence = None
+    return "\n".join(kept)
+
+
+def blocked_reason(output: str, denied_tools: tuple[str, ...] = ()) -> str | None:
+    """Why a worker that exited cleanly must not be marked done, or None.
+
+    Blocked when its last RESULT line says BLOCKED, or when a tool call was
+    refused and it did not say RESULT: DONE.
+    """
+    # A fenced example does not override the real status. A report that is only fenced still counts.
+    matches = _RESULT_STATUS_RE.findall(_outside_fences(output)) or _RESULT_STATUS_RE.findall(output)
+    word, rest = matches[-1] if matches else ("", "")
+    # "Blocked" in other casing counts only when it stands alone, not as in "Blocked IPs are rejected".
+    if word == "BLOCKED" or (word.lower() == "blocked" and re.match(r"[*_`]*\s*(?:[.:;,!(—–]|- |$)", rest)):
+        return "worker reported BLOCKED"
+    if denied_tools and word.upper() != "DONE":
+        names = ", ".join(sorted(set(denied_tools)))
+        return f"{len(denied_tools)} permission denial(s) ({names}) and no RESULT: DONE"
+    return None
+
+
 def run_cli(platform: str, prompt: str, cwd: Path, review: bool = False,
             task_id: int | None = None, *,
             env_overlay: Mapping[str, str] | None = None,
@@ -703,7 +752,7 @@ def run_cli(platform: str, prompt: str, cwd: Path, review: bool = False,
         ok = returncode == 0 and not parsed.reported_error and parsed.protocol_ok
         outcome = "completed" if ok else "failed"
         error_class = None if ok else ("process_error" if returncode != 0 or parsed.reported_error else "protocol_error")
-        return ok, out.strip(), cost
+        return CliRun(ok, out.strip(), cost, parsed.session_id, parsed.denied_tools)
     finally:
         # Reporting failures must never affect the existing task/result path.
         try:
@@ -1401,9 +1450,11 @@ def _run_task_body(task: dict, platform: str, tid: object, agent_id: str, projec
     try:
         patch_task({"status": "running", "agent_id": agent_id})
         note("status", f"Running task #{tid}: {task['title']}", {"task_id": tid})
-        ok, output, cost = run_cli(
+        run = run_cli(
             platform, build_prompt(task, injection.changed and block != ""), cwd, task_id=tid, **cli_env
         )
+        ok, output, cost = run
+        session_id = getattr(run, "session_id", None)
     finally:
         try:
             ak_pointers.cleanup(injection)
@@ -1425,6 +1476,12 @@ def _run_task_body(task: dict, platform: str, tid: object, agent_id: str, projec
                 f"{result}\n\n[dispatch] the skill-pointer block is {leaked}. It is dispatch "
                 "metadata: unstage or amend it out before this work lands; review was skipped."
             )
+
+    if ok:
+        blocked = blocked_reason(output, getattr(run, "denied_tools", ()))
+        if blocked:
+            ok = False
+            result = f"BLOCKED: {blocked}; task not done.\n\n{result}"
 
     reviewer = task.get("reviewer_platform")
     # A configured reviewer is required: unknown, missing, failed, or verdict-less fails the task.
@@ -1457,6 +1514,8 @@ def _run_task_body(task: dict, platform: str, tid: object, agent_id: str, projec
     }
     if cost is not None:
         body["cost_usd"] = round(float(cost), 4)
+    if session_id:
+        body["session_id"] = session_id
     patch_task(body)
 
 
@@ -2920,15 +2979,16 @@ class BridgeDispatcher:
     def _run_phase(self, role: str, platform: str, prompt: str, cwd: Path, cli_env: dict, tid: int,
                    ctl: stopctl.StopController, on_ack) -> tuple[bool, str, float | None]:
         runner = BridgeRunner(self, ctl, role, on_ack)
-        ok, out, cost = run_cli(platform, prompt, cwd, review=(role == "reviewer"), task_id=tid,
-                                contained=runner, **cli_env)
+        run = run_cli(platform, prompt, cwd, review=(role == "reviewer"), task_id=tid,
+                      contained=runner, **cli_env)
+        ok, out, cost = run
         if not runner.phase_confirmed:
             # run_cli returned without a confirmed phase: nothing proves the group is gone.
             raise BridgeHalt("identity_unverifiable", f"{role}_exit", task_id=tid)
         if runner.forced:
             ok = False
             out = f"{out}\n\n[dispatch] processes outlived the {role} in its group; they were stopped"
-        return ok, out, cost
+        return CliRun(ok, out, cost, getattr(run, "session_id", None), getattr(run, "denied_tools", ()))
 
     def _execute(self, platform, task, tid, agent_id, reviewer, cwd, cli_env, block, base_head,
                  ctl, state, scrub, note, patch_task) -> str:
@@ -2940,9 +3000,11 @@ class BridgeDispatcher:
             patch_task({"status": "running", "agent_id": agent_id})
             note("status", f"Running task #{tid}: {task['title']}", {"task_id": tid})
 
-        ok, output, cost = self._run_phase(
+        run = self._run_phase(
             "worker", platform, build_prompt(task, injection.changed and block != ""), cwd, cli_env, tid,
             ctl, worker_ack)
+        ok, output, cost = run
+        session_id = getattr(run, "session_id", None)
         result = extract_result(output)
         if injection.changed and block:
             leaked = committed_metadata(cwd, base_head, block)
@@ -2953,6 +3015,11 @@ class BridgeDispatcher:
                     "metadata: unstage or amend it out before this work lands; review was skipped."
                 )
         self._check_stop(ctl, "phase_exit")
+        if ok:
+            blocked = blocked_reason(output, getattr(run, "denied_tools", ()))
+            if blocked:
+                ok = False
+                result = f"BLOCKED: {blocked}; task not done.\n\n{result}"
         if ok and reviewer:
             cli = CLI_FOR_PLATFORM.get(reviewer) if isinstance(reviewer, str) else None
             if cli is None:
@@ -2989,6 +3056,8 @@ class BridgeDispatcher:
         payload = {"status": "done" if ok else "failed", "result": result, "agent_id": agent_id}
         if cost is not None:
             payload["cost_usd"] = round(float(cost), 4)
+        if session_id:
+            payload["session_id"] = session_id
         try:
             patch_task(payload)
         except Exception:
