@@ -14,6 +14,7 @@ import { evaluateAlerts, setBeforeClaimForTests, setBriefSettingsForTests } from
 import type { BriefSettings } from "../src/lib/progress-config";
 import { sql, sqlTransaction, withTransaction } from "../src/lib/db";
 import { insertGhEvent, signBody } from "../src/lib/gh-events";
+import { testP0Alert } from "./pg-p0-alert-tests";
 import { testSweeper } from "./pg-sweeper-tests";
 import { testProviderCosts } from "./pg-provider-costs-tests";
 import { testUsageHiddenCards } from "./pg-usage-hidden-cards-tests";
@@ -413,6 +414,7 @@ async function main() {
   await testProgressCollectLock();
   await testProviderCosts();
   await testUsageHiddenCards();
+  await testP0Alert();
 
   console.log(`test:pg ok (driver override: ${driverOverride ?? "auto"})`);
 }
