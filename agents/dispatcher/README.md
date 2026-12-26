@@ -127,7 +127,18 @@ worktree, you merge or delete it.
    own result decides. Review runs only after a successful worker and a clean
    step 4. Not addressed here: a reviewer of the same vendor as the worker is
    still accepted.
-6. Report: `PATCH /api/tasks/<id>` with status, result summary, and cost.
+6. Report: `PATCH /api/tasks/<id>` with status, result summary, cost, and, for
+   Claude workers, `session_id`.
+
+### Blocked runs
+
+A CLI can exit 0 without finishing the task, for example when headless mode
+refuses its permission prompts. The task is marked `failed` (there is no
+`blocked` status), its result starts with `BLOCKED:`, and review is skipped when
+either:
+
+- the worker's last `RESULT:` line says `BLOCKED`, or
+- Claude's JSON reports `permission_denials` and that line does not say `DONE`.
 
 Each worker and review invocation also sends one best-effort `run_complete`
 event with `detail.schema: "mc.run.v2"`, after the CLI's process group is

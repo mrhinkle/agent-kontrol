@@ -4,7 +4,7 @@
     {
       "argv": [
         "-p",
-        "You are running as an autonomous worker dispatched by Agent Kontrol (task #41).\n\nTask: Golden task\n\nInstructions:\ndo the golden thing\n\nAGENTS.md in this worktree holds a temporary skill-pointer block between <!-- ak-skills:begin --> and <!-- ak-skills:end -->. It is dispatch metadata: read it, but do not edit, stage, or commit it. The dispatcher removes it when you finish.\n\nWork autonomously \u2014 do not wait for human input. When done, print a summary block:\nRESULT: <3-6 lines: what you did, what changed, anything left>",
+        "You are running as an autonomous worker dispatched by Agent Kontrol (task #41).\n\nTask: Golden task\n\nInstructions:\ndo the golden thing\n\nAGENTS.md in this worktree holds a temporary skill-pointer block between <!-- ak-skills:begin --> and <!-- ak-skills:end -->. It is dispatch metadata: read it, but do not edit, stage, or commit it. The dispatcher removes it when you finish.\n\nWork autonomously \u2014 do not wait for human input. When done, print a summary block:\nRESULT: DONE or BLOCKED, then <3-6 lines: what you did, what changed, anything left>\nSay BLOCKED if you could not complete the task, for example because a permission was refused.",
         "--output-format",
         "json",
         "--permission-mode",
