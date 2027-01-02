@@ -1,3 +1,4 @@
+import { testProjectUsage } from "./pg-project-usage-tests";
 /**
  * Runs the store against a real Postgres through the pg driver.
  * Usage: DATABASE_URL=postgresql://... npm run test:pg
@@ -413,6 +414,7 @@ async function main() {
   await testProgressCollectLock();
   await testProviderCosts();
   await testUsageHiddenCards();
+  await testProjectUsage();
 
   console.log(`test:pg ok (driver override: ${driverOverride ?? "auto"})`);
 }

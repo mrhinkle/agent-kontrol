@@ -1,5 +1,6 @@
 "use client";
 
+import { ProjectUsage } from "@/components/project-usage";
 import { UsageCostPanels } from "@/components/usage-cost-panels";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -218,6 +219,8 @@ export default function UsagePage() {
       )}
 
       {hideError && <div role="alert" className="text-xs text-amber-200">{hideError}</div>}
+      {data?.project_usage_truncated && <p>Showing only the 50 most recently collected project sources.</p>}
+      {data && !setupRequired && <ProjectUsage feeds={data.project_usage} />}
       {data && !setupRequired && <UsageCostPanels data={data} hidden={hiddenCards} onSetHidden={setCardsHidden} />}
 
       {empty && (
