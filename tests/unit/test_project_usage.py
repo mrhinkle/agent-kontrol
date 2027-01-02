@@ -105,3 +105,42 @@ class ProjectUsageTest(unittest.TestCase):
         self.write("chunks.jsonl", [chunk(2), chunk(18), chunk(5)])
         self.assertEqual(self.scan("claude")["projects"],
                          [dict(project="main", fresh=50, cached=0, output=18, records=1)])
+
+    def test_codex_invalid_reset_preserves_sibling_and_tokens(self):
+        meta = dict(type="session_meta", payload=dict(cwd="/private/dev", creator_account_id="sensitive"))
+        record = dict(type="token_usage_record", timestamp=STAMP, payload=dict(
+            response_id="sensitive-id", usage=dict(input_tokens=21, output_tokens=4)))
+        good = dict(used_percent=40, window_minutes=10080, resets_at=1735704100)
+        # STAMP is 1735704000 seconds since the epoch.
+        for invalid_reset in (1735704000, 1735703999, None):
+            with self.subTest(reset=invalid_reset):
+                bad = dict(used_percent=31, window_minutes=300, resets_at=invalid_reset)
+                event = dict(type="event_msg", timestamp=STAMP, payload=dict(
+                    type="token_count", rate_limits=dict(limit_id="codex", primary=bad, secondary=good)))
+                self.write("sample.jsonl", [meta, record, event])
+                d = self.scan("codex")
+                self.assertEqual(d["status"], "partial")
+                self.assertEqual(d["projects"], [dict(project="main", fresh=21, cached=0, output=4, records=1)])
+                self.assertEqual([q["window_minutes"] for q in d["quotas"]], [10080])
+
+    def test_codex_legacy_usage_is_partial_per_rollout(self):
+        meta = dict(type="session_meta", payload=dict(cwd="/private/dev", creator_account_id="sensitive"))
+        usage = dict(input_tokens=21, output_tokens=4)
+        record = dict(type="token_usage_record", timestamp=STAMP, payload=dict(
+            response_id="sensitive-id", usage=usage))
+        event = dict(type="event_msg", timestamp=STAMP, payload=dict(
+            type="token_count", info=dict(total_token_usage=usage)))
+        self.write("legacy.jsonl", [meta, event])
+        d = self.scan("codex")
+        self.assertEqual(d["status"], "partial")
+        self.assertEqual(d["projects"], [])
+        self.write("modern.jsonl", [meta, event, record])
+        d = self.scan("codex")
+        self.assertEqual(d["status"], "partial")
+        self.assertEqual(d["projects"], [dict(project="main", fresh=21, cached=0, output=4, records=1)])
+        # A quota-only event and out-of-window usage do not imply missing tokens.
+        self.write("legacy.jsonl", [meta, dict(event, timestamp="2024-01-01T00:00:00Z"),
+                                    dict(event, payload=dict(type="token_count", info=None))])
+        modern = self.scan("codex")
+        self.assertEqual(modern["status"], "observed")
+        self.assertEqual(modern["projects"], d["projects"])

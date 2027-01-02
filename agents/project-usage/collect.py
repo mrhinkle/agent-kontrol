@@ -83,10 +83,15 @@ class Scan:
             window = limits.get(slot)
             if not window:
                 continue
-            minutes = count(window["window_minutes"])
-            used = window["used_percent"]
-            checked(minutes and type(used) in (float, int) and 0 <= used <= 100)
-            reset = datetime.fromtimestamp(count(window["resets_at"]), UTC)
+            try:
+                minutes = count(window["window_minutes"])
+                used = window["used_percent"]
+                checked(minutes and type(used) in (float, int) and 0 <= used <= 100)
+                reset = datetime.fromtimestamp(count(window["resets_at"]), UTC)
+                checked(reset > stamp)
+            except BAD_ROW:
+                self.partial = True
+                continue
             previous = self.windows.get(minutes)
             if previous is None or stamp > previous[0]:
                 self.windows[minutes] = (stamp, dict(window_minutes=minutes, used_percent=used,
@@ -96,6 +101,7 @@ class Scan:
     def transcript(self, path):
         codex = self.provider == "codex"
         meta = {}
+        saw_usage_event = saw_usage_record = False
         with path.open("rb") as stream:
             for line in stream:
                 # Exclude tool output and prompt text before decoding large logs.
@@ -105,7 +111,7 @@ class Scan:
                 if codex:
                     if b'"type":"response_item"' in line[:128]:
                         continue
-                    if not any(tag in line for tag in (b'"session_meta"', b'"token_usage_record"', b'"rate_limits"')):
+                    if not any(tag in line for tag in (b'"session_meta"', b'"token_usage_record"', b'"token_count"')):
                         continue
                 elif b'"usage"' not in line:
                     continue
@@ -127,11 +133,15 @@ class Scan:
                         if kind == "event_msg":
                             if p.get("type") == "token_count":
                                 self.quota(p.get("rate_limits"), stamp)
+                                info = p.get("info") or {}
+                                if info.get("total_token_usage") or info.get("last_token_usage"):
+                                    saw_usage_event = True
                             continue
                         u = p["usage"]
                         cached = count(u.get("cached_input_tokens", 0))
                         self.add(identifier(p["response_id"]), meta["cwd"],
                                  count(u["input_tokens"]) - cached, cached, count(u["output_tokens"]))
+                        saw_usage_record = True
                     else:
                         message = obj["message"]
                         u = message["usage"]
@@ -146,6 +156,11 @@ class Scan:
                             self.claude_rows[key] = (cwd, fresh, cached, output)
                 except BAD_ROW:
                     self.partial = True
+
+        # Legacy cumulative events lack response IDs. Check each rollout once,
+        # after reading it, since modern records can follow the same usage event.
+        if saw_usage_event and not saw_usage_record:
+            self.partial = True
 
     def grok(self, path):
         data = json.loads(path.read_bytes())
