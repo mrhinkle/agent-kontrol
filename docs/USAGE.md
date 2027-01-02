@@ -116,3 +116,29 @@ Primary contracts checked November 4, 2026:
 - [OpenRouter credits](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits)
 - [Anthropic Usage and Cost Analytics](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api)
 - [Claude Code costs and subscription usage](https://code.claude.com/docs/en/costs)
+
+## Projects and quota windows
+
+The optional project panel shows the **latest** scan per source on Usage and Costs, up to the 50 most recent sources collected in the past 30 days. It is independent of the billing window selector. Each source is one host, provider and account. Never total overlapping machines, provider charges and local estimates. No report means no panel. Partial or unavailable scans are not evidence of zero use. A quota belongs to the account, never to each project.
+
+Create a private mapping JSON file such as `{"/work/demo":"store","/work/demo/tools":"tools"}`. Map each worktree or session folder to the same project alias when appropriate. The longest absolute directory prefix wins. Unmatched paths stay Unassigned. This is working-directory attribution only. The collector does not infer a project from conversation content or follow activity across tools. Use a dedicated root per account. Mixed identified Codex accounts cause the scan to fail. Claude and Grok account isolation is up to the operator.
+
+Run locally with Python 3.9+ from the repository. The adapter writes one batch to standard output and never posts it. Keep files outside the repository.
+
+```sh
+umask 077
+python3 agents/project-usage/collect.py --source desk-codex --provider codex \
+  --root "$HOME/.codex/sessions" --map /private/projects.json --days 7 > /private/desk.json
+```
+
+Use `claude` with the Claude Code projects root or `grok` with the Grok CLI sessions root and a distinct source alias. Use `--until 2027-01-02T00:00:00Z` for an exclusive UTC cutoff. The rolling scan covers 1–30 days and only considers files modified since its start. Results are local observations, without web app or unscanned device coverage. Record counts mean distinct Codex responses, Claude messages (highest output count per message ID) or Grok turn/model entries. For Claude fresh input includes cache creation. For Codex and Grok, reads are subtracted from inclusive input. Reasoning already included in output is not added again.
+
+After inspection, an authorized operator can submit the batch unchanged via the existing usage ingest endpoint. A snapshot-only acknowledgment has `written: 0` because there are no facts. Reject demo responses and verify the source and dates on GET /api/usage under `project_usage`. The existing account_snapshots table stores the alias, collection timestamp and quota_detail. Reusing an alias for another host or account will obscure previous results. Replaying an identical batch replaces the same timestamp. A newer scan supersedes older scans, even if partial. Do not mix these snapshots with billing facts. No new schedule, provider calls, credentials or schema changes are needed.
+
+The batch has exactly `facts: []` and `snapshot` with `account_id: "project-usage:desk-codex"`, `collected_at` and `quota_detail`. Version 1 requires provider, status, since, until, projects and quotas. Use non-identifying aliases of 1–48 letters, digits, underscores or hyphens. Operators must never use real account identifiers as aliases. Keep paths, prompts, commands, session identifiers and costs out of the report. Above 200 projects or eight windows the collector marks the scan partial.
+
+Only Codex supplies directly observed account limits here. An operator can instead supply a manual reading from the provider in the same format, using a dedicated source and `origin: "manual"`. For a quota-only source use status unavailable and an empty projects array. Provider values are codex, claude, grok, grokbot and chatgpt. Store one reading per distinct window duration. Never derive a quota from tokens. The API withholds used_percent at reset or after one hour from observation. Refresh the page for newer readings.
+
+```json
+{"facts":[],"snapshot":{"account_id":"project-usage:desk-other","collected_at":"2026-10-01T10:01:00Z","quota_detail":{"version":1,"provider":"chatgpt","status":"unavailable","since":"2026-10-01T10:00:00Z","until":"2026-10-01T10:01:00Z","projects":[],"quotas":[{"origin":"manual","window_minutes":300,"used_percent":25,"observed_at":"2026-10-01T10:00:00Z","resets_at":"2026-10-01T14:00:00Z"}]}}}
+```

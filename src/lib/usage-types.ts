@@ -80,6 +80,8 @@ export interface UsageSummary {
     rows: number;
     cache_hit_rate: number;
   };
+  project_usage_truncated?: boolean;
+  project_usage?: import("./project-usage").ProjectFeed[];
   by_profile: UsageBucket[];
   by_cron: UsageBucket[];
   by_model: UsageBucket[];

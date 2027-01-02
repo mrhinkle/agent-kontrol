@@ -11,6 +11,7 @@ import { assertNoContent } from "./usage-privacy";
 import type { UsageFact, UsageIngestInput, UsageSummary } from "./usage-types";
 import type { AccountSnapshot } from "./providers/types";
 import { providerWindowRange, type UsageTimeWindow } from "./usage-window";
+import { projectFeed } from "./project-usage";
 import { demoUsageSummary } from "./demo-usage";
 
 type UsageEvidence = {
@@ -254,6 +255,25 @@ export async function getUsageSummary(opts: {
     `) as Record<string, unknown>[];
     const collected = [...rows.map((r) => new Date(r.collected_at as string).toISOString()), ...snapshots.map((s) => s.collected_at)].sort();
     const summary = aggregateUsageFacts(rows.map(rowToFact), { ...opts, provider_window, snapshots, collected_at: collected.at(-1) ?? null });
+    // Never mix independent local scan windows with billing or fleet totals.
+    const scans = await db`
+      select * from (
+        select distinct on (account_id) account_id, collected_at, quota_detail
+        from account_snapshots
+        where account_id like 'project-usage:%'
+          and collected_at >= now() - interval '30 days' and collected_at <= now()
+        order by account_id, collected_at desc
+      ) latest order by collected_at desc, account_id limit 51
+    `;
+    if (scans.length > 50) summary.project_usage_truncated = true;
+    summary.project_usage = scans.slice(0, 50).flatMap(row => {
+      const feed = projectFeed({
+        account_id: String(row.account_id),
+        collected_at: new Date(row.collected_at as string).toISOString(),
+        quota_detail: row.quota_detail,
+      });
+      return feed ? [feed] : [];
+    });
     summary.demo = false;
     return summary;
   });

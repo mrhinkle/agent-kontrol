@@ -8,6 +8,8 @@ import { ingestUsageBatch } from "@/lib/usage-store";
 import type { AccountSnapshot } from "@/lib/providers/types";
 import type { UsageIngestInput } from "@/lib/usage-types";
 
+import { projectBatch, PROJECT_PREFIX } from "@/lib/project-usage";
+
 export const maxDuration = 60;
 
 /**
@@ -44,6 +46,9 @@ export async function POST(req: Request) {
 
   if (body.snapshot !== undefined) {
     const snapshot = body.snapshot;
+    if (typeof snapshot?.account_id === "string" && snapshot.account_id.startsWith(PROJECT_PREFIX) && !projectBatch(body)) {
+      return apiError("validation_failed", { message: "Invalid project usage snapshot", fields: {snapshot: "invalid project data"} });
+    }
     const objectOrNull = (value: unknown) => value == null || (typeof value === "object" && !Array.isArray(value));
     const validAmount = (value: unknown) => value == null || (typeof value === "number" && Number.isFinite(value));
     if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot) ||
